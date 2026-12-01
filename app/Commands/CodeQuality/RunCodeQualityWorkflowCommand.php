@@ -125,9 +125,7 @@ abstract class RunCodeQualityWorkflowCommand extends Command
         }
 
         if ($ran > 0 && $interactive && $this->shouldCreateCommit($projectRoot, $workingTree, $qualityCommitPrompt)) {
-            $withRelease = $checksPassed && $qualityCommitPrompt->shouldRelease();
-
-            return $this->call('commit', $withRelease ? ['--release' => true] : []);
+            return $this->call('commit', $checksPassed ? [] : ['--no-release' => true]);
         }
 
         return self::SUCCESS;

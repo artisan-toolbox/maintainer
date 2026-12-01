@@ -184,17 +184,17 @@ it('offers to run configured checks after an interactive fix', function () {
     });
 });
 
-it('runs the selected commit action after interactive checks pass', function (string $choice, int $releaseExitCode, bool $runFixFirst = false) {
+it('runs the available commit action after an interactive quality workflow', function (string $choice, int $releaseExitCode, ?bool $runChecksAfterFix = null) {
     ConfirmPrompt::fallbackWhen(true);
     SelectPrompt::fallbackWhen(true);
 
-    withinTemporaryProject(function (string $directory, Filesystem $files) use ($choice, $releaseExitCode, $runFixFirst): void {
+    withinTemporaryProject(function (string $directory, Filesystem $files) use ($choice, $releaseExitCode, $runChecksAfterFix): void {
         installFakeComposerQualityBinary($directory, $files, 'pest');
         $files->put($directory.'/phpunit.xml', "<phpunit/>\n");
         $files->put($directory.'/.gitignore', "/vendor/\n/quality.log\n");
         $files->put($directory.'/example.txt', "original\n");
 
-        if ($runFixFirst) {
+        if ($runChecksAfterFix !== null) {
             installFakeComposerQualityBinary($directory, $files, 'pint');
             $files->put($directory.'/pint.json', "{}\n");
         }
@@ -230,19 +230,20 @@ it('runs the selected commit action after interactive checks pass', function (st
             return $releaseExitCode;
         }));
 
-        $quality = $runFixFirst
-            ? $this->artisan('quality:fix', ['--tool' => ['pint']])
-                ->expectsConfirmation('Would you like to run the configured code-quality checks now?', 'yes')
-            : $this->artisan('quality:check', ['--tool' => ['pest']]);
+        $quality = $runChecksAfterFix === null
+            ? $this->artisan('quality:check', ['--tool' => ['pest']])
+            : $this->artisan('quality:fix', ['--tool' => ['pint']])
+                ->expectsConfirmation('Would you like to run the configured code-quality checks now?', $runChecksAfterFix ? 'yes' : 'no');
 
-        $quality
-            ->expectsConfirmation('The project has changes. Would you like to create a commit now?', 'yes')
-            ->expectsChoice('What would you like to do after creating the commit?', $choice, [
+        $quality->expectsConfirmation('The project has changes. Would you like to create a commit now?', 'yes');
+        if ($runChecksAfterFix !== false) {
+            $quality->expectsChoice('What would you like to do after creating the commit?', $choice, [
                 'commit' => 'Commit',
                 'release' => 'Commit and release',
-            ])
-            ->assertExitCode($releaseExitCode)
-            ->run();
+            ]);
+        }
+
+        $quality->assertExitCode($releaseExitCode)->run();
 
         expect($releaseStarted)->toBe($choice === 'release')
             ->and($pushOffered)->toBe($choice === 'commit')
@@ -252,6 +253,7 @@ it('runs the selected commit action after interactive checks pass', function (st
     'commit' => ['commit', 0],
     'commit and release' => ['release', 0],
     'commit and release after a fix and check' => ['release', 0, true],
+    'commit after declining the check' => ['commit', 0, false],
     'release failure keeps the commit' => ['release', 8],
 ]);
 

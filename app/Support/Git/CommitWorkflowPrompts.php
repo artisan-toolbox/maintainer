@@ -20,6 +20,19 @@ final readonly class CommitWorkflowPrompts
         private ?Closure $pushCommit = null,
     ) {}
 
+    public function shouldRelease(): bool
+    {
+        return select(
+            label: 'What would you like to do after creating the commit?',
+            options: [
+                'commit' => 'Commit',
+                'release' => 'Commit and release',
+            ],
+            default: 'commit',
+            hint: 'Commit and release starts the regular release workflow. Select all pending changes for a clean working tree.',
+        ) === 'release';
+    }
+
     public function shouldReviewDiff(): bool
     {
         return $this->reviewDiff === null

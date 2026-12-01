@@ -60,6 +60,7 @@ CI now runs Pest and checks the same distributed PHAR on PHP 8.5 and 8.6 on Ubun
 
 ### Features
 
+- Offer **Commit and release** when starting an interactive commit directly or from **Versioning › New Git commit**. **Commit** is the default. Use `commit --release` or `commit --no-release` to choose the action at invocation.
 - Generate or import a Deployer identity when publishing Laravel application secrets. Import an OpenSSH Ed25519 private key without a passphrase from a local file. Generation prefills the editable comment with `deployer@{username}`.
 - Print `# Maintainer deployer key` on the line above the public key in `ssh:public`. Copy both lines to `authorized_keys`, or use `ssh:public --raw` to print only the public key line.
 - Refresh the interactive menu with a color wordmark and the CLI version alongside it. The header fits narrow terminals with a single-line layout. Update the standalone SVG icon and both wordmarks to match.

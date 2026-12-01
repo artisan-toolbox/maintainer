@@ -1,6 +1,6 @@
 ---
 name: maintainer-development
-description: Use Artisan Toolbox Maintainer in a Composer project. Consult this skill when Maintainer is installed and you add or change tests, quality checks, Composer or npm test scripts, or GitHub Actions workflows. It also covers Maintainer configuration and versioning contracts. Apply to release and deployment workflows only when the user requests Maintainer for that task.
+description: Use Artisan Toolbox Maintainer in a Composer project. Consult this skill when Maintainer is installed and you add or change tests, quality checks, Composer or npm test scripts, or GitHub Actions workflows. It also covers Maintainer configuration, versioning contracts, and Deployer SSH identity setup. Apply to release and deployment workflows only when the user requests Maintainer for that task.
 license: MIT
 ---
 
@@ -55,6 +55,8 @@ For parallel Pest runs, set `quality.pest.parallel` to `true`. In Maintainer 1.1
 
 After a successful interactive check with Git changes, confirm the commit suggestion. Choose **Commit**, the default, or **Commit and release**. The second choice starts the existing release workflow after the work commit succeeds. Use `php vendor/bin/maintainer commit --release` to enter that sequence directly and select all pending changes required for a clean release worktree.
 
+The unreleased CLI preview offers the same choice for `php vendor/bin/maintainer commit` and **Versioning › New Git commit** before you select files. Use `commit --release` or `commit --no-release` to select the action at invocation. To check support for this prompt, look for `--no-release` in `php vendor/bin/maintainer commit --help`.
+
 ## Require CI before publishing
 
 The published `config/maintainer.php` sets `release.workflow` to `null`. To require CI before publication, use a workflow filename such as `tests.yml`. In Maintainer 1.14.0 and later, use `['tests.yml', 'coverage.yml']` to require two separate workflows. Every required workflow must run on pushes to the release branch and pass on the exact commit Maintainer will tag. If coverage is a job inside `tests.yml`, use the single filename and make the workflow require a successful result from that job.
@@ -68,6 +70,8 @@ After a successful interactive release, Maintainer offers to deploy the publishe
 When `release:create` offers to sync a tracked `package.json`, confirm to set the top-level `version` to the selected release version. Maintainer 1.14.0 puts a new `version` first and updates an existing one in place. Set `maintainer.syncVersion` to the JSON boolean `true` in `package.json` to synchronize automatically.
 
 ## Configure the Deployer SSH identity
+
+Run `php vendor/bin/maintainer ssh:public --help` and look for `--raw` before using the preview instructions below. A source checkout can ship an older PHAR.
 
 In a Laravel application with a valid `APP_KEY`, run `php vendor/bin/maintainer config:publish` and select **Maintainer secrets**. The unreleased CLI preview lets you generate an OpenSSH Ed25519 identity with the editable comment `deployer@{username}`, or import an existing OpenSSH Ed25519 private key without a passphrase by entering its local path. Maintainer stores the encrypted private key under `ssh_key`.
 

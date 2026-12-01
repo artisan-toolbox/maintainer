@@ -14,6 +14,7 @@ use App\Support\ProjectPath;
 use Illuminate\Console\Attributes\Description;
 use Illuminate\Console\Attributes\Signature;
 use LaravelZero\Framework\Commands\Command;
+use Symfony\Component\Console\Input\InputOption;
 use Throwable;
 
 use function Laravel\Prompts\note;
@@ -21,10 +22,15 @@ use function Laravel\Prompts\pause;
 use function Laravel\Prompts\spin;
 use function Laravel\Prompts\textarea;
 
-#[Signature('commit {--release : Start the release workflow after creating the commit}')]
+#[Signature('commit')]
 #[Description('Create a Git commit from selected project changes')]
 final class CreateCommitCommand extends Command
 {
+    protected function configure(): void
+    {
+        $this->addOption('release', null, InputOption::VALUE_NEGATABLE, 'Start the release workflow after creating the commit');
+    }
+
     /**
      * Execute the console command.
      */
@@ -52,8 +58,6 @@ final class CreateCommitCommand extends Command
             return self::FAILURE;
         }
 
-        $withRelease = $this->option('release') === true;
-
         try {
             $changes = $repository->changes($projectRoot);
 
@@ -62,6 +66,8 @@ final class CreateCommitCommand extends Command
 
                 return self::SUCCESS;
             }
+
+            $withRelease = ($this->option('release') ?? $workflowPrompts->shouldRelease()) === true;
 
             if ($workflowPrompts->shouldReviewDiff()) {
                 if ($this->call('diff:html') !== self::SUCCESS) {

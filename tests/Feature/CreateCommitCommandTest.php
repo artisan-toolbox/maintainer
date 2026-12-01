@@ -9,7 +9,9 @@ use Illuminate\Contracts\Console\Kernel;
 use Illuminate\Filesystem\Filesystem;
 use Illuminate\Support\Facades\Artisan;
 use Laravel\Prompts\MultiSearchPrompt;
+use Laravel\Prompts\SelectPrompt;
 use Laravel\Prompts\TextareaPrompt;
+use Symfony\Component\Console\Command\Command;
 use Symfony\Component\Process\Process;
 
 it('registers the create commit command', function () {
@@ -26,6 +28,72 @@ it('rejects non-interactive commit creation', function () {
         ->expectsOutputToContain('requires interactive input')
         ->assertFailed();
 });
+
+it('runs the chosen action after creating a standalone commit', function (string $entryPoint, string $action, int $releaseExitCode) {
+    SelectPrompt::fallbackWhen(true);
+
+    withinTemporaryProject(function (string $directory, Filesystem $files) use ($entryPoint, $action, $releaseExitCode): void {
+        $files->put($directory.'/example.txt', "original\n");
+
+        foreach ([
+            ['init', '--initial-branch=1.x'],
+            ['config', 'user.name', 'Maintainer Tests'],
+            ['config', 'user.email', 'maintainer@example.com'],
+            ['add', '.'],
+            ['commit', '-m', 'Create fixture'],
+        ] as $arguments) {
+            new Process(['git', ...$arguments], $directory)->mustRun();
+        }
+
+        $files->put($directory.'/example.txt', "updated\n");
+        $pushOffered = false;
+        $releaseStarted = false;
+        app()->instance(CommitWorkflowPrompts::class, new CommitWorkflowPrompts(
+            reviewDiff: static fn (): bool => false,
+            messageMode: static fn (): CommitMessageMode => CommitMessageMode::Manual,
+            pushCommit: static function () use (&$pushOffered): bool {
+                $pushOffered = true;
+
+                return false;
+            },
+        ));
+        app()->instance(CommitMessageReviewer::class, new CommitMessageReviewer(static fn (): string => 'fix: update fixture'));
+        app()->instance(GitFileSelector::class, new GitFileSelector(static fn (MultiSearchPrompt $prompt): array => array_keys($prompt->values)));
+        Artisan::registerCommand(new Command('release:create')->setCode(function () use ($directory, &$releaseStarted, $releaseExitCode): int {
+            $releaseStarted = true;
+            expect(new Process(['git', 'show', 'HEAD:example.txt'], $directory)->mustRun()->getOutput())->toBe("updated\n");
+
+            return $releaseExitCode;
+        }));
+
+        $command = match ($entryPoint) {
+            'menu' => $this->artisan('maintainer')
+                ->expectsQuestion('What would you like to manage?', 'versioning')
+                ->expectsQuestion('Choose a versioning workflow', 'commit'),
+            '--release', '--no-release' => $this->artisan('commit', [$entryPoint => true]),
+            default => $this->artisan('commit'),
+        };
+
+        if (in_array($entryPoint, ['cli', 'menu'], true)) {
+            $command->expectsChoice('What would you like to do after creating the commit?', $action, [
+                'commit' => 'Commit',
+                'release' => 'Commit and release',
+            ]);
+        }
+
+        $command->assertExitCode($releaseExitCode)->run();
+
+        expect(new Process(['git', 'show', 'HEAD:example.txt'], $directory)->mustRun()->getOutput())->toBe("updated\n")
+            ->and($pushOffered)->toBe($action === 'commit')
+            ->and($releaseStarted)->toBe($action === 'release');
+    });
+})->with([
+    'standalone commit' => ['cli', 'commit', 0],
+    'standalone commit and release' => ['cli', 'release', 0],
+    'release failure from the menu' => ['menu', 'release', 8],
+    'explicit release' => ['--release', 'release', 0],
+    'explicit commit only' => ['--no-release', 'commit', 0],
+]);
 
 it('lets the user edit an AI-generated commit message before committing', function () {
     withinTemporaryProject(function (string $directory, Filesystem $files): void {
@@ -82,7 +150,7 @@ it('lets the user edit an AI-generated commit message before committing', functi
         ]]);
 
         $this->withoutMockingConsoleOutput();
-        expect(Artisan::call('commit'))->toBe(0)
+        expect(Artisan::call('commit', ['--no-release' => true]))->toBe(0)
             ->and(Artisan::output())->toMatch('~Generating the commit message[^\n]*anthropic / anthropic-cheapest-model~');
 
         $message = new Process(['git', 'log', '-1', '--pretty=%B'], $directory)->mustRun()->getOutput();
