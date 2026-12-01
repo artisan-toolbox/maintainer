@@ -1,5 +1,18 @@
 # Changelog
 
+## [1.14.5] - 2026-12-01
+
+### Features
+
+- **Generate AI release changelogs in resumable batches** (`c64b02d`)
+  The `release:create` command now preserves the full commit inventory and generates changelog entries in batches of at most eight commits, with separate 6,000-byte limits for the batch inventory and shared diff summary. It emits one entry per commit in Git order, ignores unknown hashes, keeps the first valid entry for each hash, and uses the commit subject when the AI omits an entry. Transient failures are retried once; persistent timeouts or confirmed provider input or output limits cause multi-commit batches to split. The changelog agent supports optional batch progress reporting, and GitHub release highlights use the validated changelog. Diff analysis and changelog generation use the provider’s cheapest text model when no model is configured for `release_changelog_update`.
+
+A repository-local checkpoint under Git’s `maintainer-release-ai` path lets reruns reuse validated diff summaries, changelog batches, and release notes when the provider, model, and prompt match. A resumed split batch skips the original failed batch and any completed sub-batches. The command clears the checkpoint after saving a prepared release or publishing directly.
+
+Diff chunking now packs adjacent parts with the same optional classification within the character limit and no longer applies a default 16-chunk cap; callers can still set `maxChunks`. Version recommendations use each chunk’s classification to choose between stable version options and patch-only recommendations, and the prompt lists every changed file. Consumers of `ReleaseDiffContext` must now pass a `groups` array and read `paths` as a list of file paths per chunk rather than a single nullable path.
+
+Tests cover UTF-8 prompt sizing, complete commit coverage and ordering, duplicate and numeric-only hashes, commit-subject fallbacks, retry and split behavior, checkpoint resumption, and default packing and explicit chunk caps.
+
 ## [1.14.4] - 2026-11-20
 
 ### Fixes
