@@ -4,11 +4,6 @@ use ArtisanToolbox\Maintainer\Maintainer;
 use Illuminate\Filesystem\Filesystem;
 use Symfony\Component\Process\Process;
 
-function distributedMaintainerExecutable(): string
-{
-    return getenv('MAINTAINER_TEST_PHAR') ?: dirname(__DIR__, 2).'/builds/maintainer';
-}
-
 it('reports the release version from the distributed executable', function () {
     withinTemporaryProject(function (string $directory): void {
         $process = new Process([PHP_BINARY, distributedMaintainerExecutable(), '--version', '--no-ansi'], $directory);

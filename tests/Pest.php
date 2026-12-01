@@ -86,6 +86,11 @@ function temporaryTestDirectory(string $prefix): string
     return join_paths(sys_get_temp_dir(), $prefix.Str::uuid());
 }
 
+function distributedMaintainerExecutable(): string
+{
+    return getenv('MAINTAINER_TEST_PHAR') ?: dirname(__DIR__).'/builds/maintainer';
+}
+
 /**
  * @return array<string, mixed>
  */

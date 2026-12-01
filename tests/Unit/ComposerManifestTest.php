@@ -14,6 +14,13 @@ use ArtisanToolbox\Maintainer\Versionable\Readme\Badge;
 use ArtisanToolbox\Maintainer\Versionable\Readme\Head;
 use Illuminate\Container\Container;
 use Illuminate\Filesystem\Filesystem;
+use phpseclib3\Crypt\EC;
+
+const PHAR_PRIVATE_KEY_PATTERN = <<<'REGEX'
+    ~-----BEGIN\h+(?:[A-Z0-9 ]+\h+)?PRIVATE\h+KEY-----\h*
+    (?:\R|\\(?:r\\)?n)\h*
+    (?:[A-Za-z0-9+/]+={0,2}(?=\h*(?:\R|\\(?:r\\)?n|$))|Proc-Type:\h*4,ENCRYPTED)~x
+    REGEX;
 
 function distributedPharInternalPath(string $pharPath, string $entryPath): string
 {
@@ -124,12 +131,23 @@ it('normalizes distributed PHAR entry paths across operating systems', function 
     ],
 ]);
 
+it('distinguishes private key material from a format marker in the importer', function () {
+    $source = file_get_contents(dirname(__DIR__, 2).'/app/Support/Ssh/Ed25519KeyImporter.php');
+    $key = EC::createKey('Ed25519')->toString('OpenSSH');
+    $encryptedPem = EC::createKey('secp256r1')->withPassword('test-only')->toString('PKCS1');
+
+    expect(preg_match(PHAR_PRIVATE_KEY_PATTERN, $source))->toBe(0)
+        ->and(preg_match(PHAR_PRIVATE_KEY_PATTERN, $key))->toBe(1)
+        ->and(preg_match(PHAR_PRIVATE_KEY_PATTERN, addcslashes($key, "\n")))->toBe(1)
+        ->and(preg_match(PHAR_PRIVATE_KEY_PATTERN, str_replace("\n", "\r\n", $key)))->toBe(1)
+        ->and(preg_match(PHAR_PRIVATE_KEY_PATTERN, $encryptedPem))->toBe(1);
+});
+
 it('excludes local configuration and credential signatures from the distributed PHAR', function () {
-    $projectRoot = dirname(__DIR__, 2);
     $temporaryFile = tempnam(sys_get_temp_dir(), 'maintainer-phar-');
     $pharPath = $temporaryFile.'.phar';
 
-    copy($projectRoot.'/builds/maintainer', $pharPath);
+    copy(distributedMaintainerExecutable(), $pharPath);
 
     try {
         $phar = new Phar($pharPath);
@@ -145,7 +163,7 @@ it('excludes local configuration and credential signatures from the distributed 
             'GitLab token' => '/glpat-[0-9A-Za-z_-]{20,}/',
             'Slack token' => '/xox[baprs]-[0-9A-Za-z-]{10,}/',
             'npm token' => '/npm_[A-Za-z0-9]{20,}/',
-            'private key' => '/-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY-----/',
+            'private key' => PHAR_PRIVATE_KEY_PATTERN,
         ];
         $violations = [];
 
@@ -178,7 +196,7 @@ it('preserves publishable PHP and JSON template formatting in the distributed PH
     $temporaryFile = tempnam(sys_get_temp_dir(), 'maintainer-phar-');
     $pharPath = $temporaryFile.'.phar';
 
-    copy($projectRoot.'/builds/maintainer', $pharPath);
+    copy(distributedMaintainerExecutable(), $pharPath);
 
     $previousContainer = Container::getInstance();
 
