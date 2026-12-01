@@ -59,11 +59,19 @@ After a successful interactive check with Git changes, confirm the commit sugges
 
 The published `config/maintainer.php` sets `release.workflow` to `null`. To require CI before publication, use a workflow filename such as `tests.yml`. In Maintainer 1.14.0 and later, use `['tests.yml', 'coverage.yml']` to require two separate workflows. Every required workflow must run on pushes to the release branch and pass on the exact commit Maintainer will tag. If coverage is a job inside `tests.yml`, use the single filename and make the workflow require a successful result from that job.
 
+The unreleased CLI preview reloads `release.workflow` when the release starts, including when you choose **Commit and release** after an interactive check.
+
 Maintainer reports the workflow state and run link while waiting. If waiting or publishing fails, stay on the prepared commit and reopen **Versioning › GitHub releases**. Confirm the prompt to resume the displayed version. For direct invocation, use `php vendor/bin/maintainer release:create --resume`.
 
 After a successful interactive release, Maintainer offers to deploy the published tag when a local Deployer recipe is present. The default is no. On confirmation, the existing deploy command uses the detected recipe and the published tag. A deployment failure leaves the GitHub release published.
 
 When `release:create` offers to sync a tracked `package.json`, confirm to set the top-level `version` to the selected release version. Maintainer 1.14.0 puts a new `version` first and updates an existing one in place. Set `maintainer.syncVersion` to the JSON boolean `true` in `package.json` to synchronize automatically.
+
+## Configure the Deployer SSH identity
+
+In a Laravel application with a valid `APP_KEY`, run `php vendor/bin/maintainer config:publish` and select **Maintainer secrets**. The unreleased CLI preview lets you generate an OpenSSH Ed25519 identity with the editable comment `deployer@{username}`, or import an existing OpenSSH Ed25519 private key without a passphrase by entering its local path. Maintainer stores the encrypted private key under `ssh_key`.
+
+Run `php vendor/bin/maintainer ssh:public` to derive the public key. In the preview, the line above the key reads `# Maintainer deployer key`. Copy both lines into the deployment user's `~/.ssh/authorized_keys`. Use `ssh:public --raw` to print only the public key line. See the [SSH keys guide](https://atb.dev.br/docs/maintainer/configuration/ssh-keys).
 
 ## Configure AI
 

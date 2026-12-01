@@ -114,6 +114,7 @@ final class CreateReleaseCommand extends Command implements SignalableCommandInt
             $this->components->twoColumnDetail('Versionable class', $versionableClass->name);
             $this->components->twoColumnDetail('Current version', $versionableClass->version ?? 'Not declared');
 
+            $configuration->refresh();
             $workflowSelectors = GitHubReleaseWorkflow::configuredSelectors($configuration->get('release.workflow'));
             $branch = "{$major}.x";
             $prepared = $preparedReleases->read($projectRoot);

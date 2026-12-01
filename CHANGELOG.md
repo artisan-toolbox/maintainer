@@ -60,11 +60,14 @@ CI now runs Pest and checks the same distributed PHAR on PHP 8.5 and 8.6 on Ubun
 
 ### Features
 
+- Generate or import a Deployer identity when publishing Laravel application secrets. Import an OpenSSH Ed25519 private key without a passphrase from a local file. Generation prefills the editable comment with `deployer@{username}`.
+- Print `# Maintainer deployer key` on the line above the public key in `ssh:public`. Copy both lines to `authorized_keys`, or use `ssh:public --raw` to print only the public key line.
 - Refresh the interactive menu with a color wordmark and the CLI version alongside it. The header fits narrow terminals with a single-line layout. Update the standalone SVG icon and both wordmarks to match.
 - Move the CI setup action to the repository root so GitHub's source archive includes it. Replace `artisan-toolbox/maintainer/.github/actions/setup-ci` with `artisan-toolbox/maintainer` and pin the call to a full commit SHA containing the root `action.yml`. The action keeps its existing inputs. The reusable CI workflow also uses the root action at the workflow's revision.
 
 ### Fixes
 
+- Reload the release configuration when starting the release workflow, including after an interactive quality check and work commit. Require the configured GitHub Actions workflows to pass on the prepared release commit before publishing its tag.
 - Use the first preferred macOS language for AI release recommendation explanations when the terminal does not supply a language, including when it reports `C.UTF-8`. An explicit feedback locale takes precedence. Generated project text uses its own locale setting.
 
 ## [1.14.0] - 2026-11-20

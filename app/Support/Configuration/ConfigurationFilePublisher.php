@@ -40,7 +40,7 @@ final readonly class ConfigurationFilePublisher
         string $projectRoot,
         LaravelProjectType $projectType,
         bool $overwrite = false,
-        ?string $email = null,
+        ?string $privateKey = null,
     ): string {
         $destination = $this->destination($configuration, $projectRoot);
 
@@ -69,9 +69,9 @@ final readonly class ConfigurationFilePublisher
             if ($projectType === LaravelProjectType::Package) {
                 $contents = $this->files->get($template);
             } else {
-                throw_if($email === null || $email === '', RuntimeException::class, 'An email address is required to generate the Maintainer SSH key.');
+                throw_if($privateKey === null || $privateKey === '', RuntimeException::class, 'A private key is required to publish Maintainer secrets for a Laravel application.');
                 throw_if($this->maintainerSecretsTemplate === null, RuntimeException::class, 'The Maintainer secrets publisher is unavailable.');
-                $contents = $this->maintainerSecretsTemplate->contents($email);
+                $contents = $this->maintainerSecretsTemplate->contents($privateKey);
             }
         } else {
             $contents = $this->files->get($template);

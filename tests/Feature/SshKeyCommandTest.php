@@ -3,7 +3,10 @@
 use App\Support\Ssh\Ed25519KeyGenerator;
 use ArtisanToolbox\Maintainer\Encryption\MaintainerEncrypterFactory;
 use Illuminate\Filesystem\Filesystem;
+use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Crypt;
+use phpseclib3\Crypt\EC;
+use Symfony\Component\Console\Output\BufferedOutput;
 
 it('prints the stored private key and derives its public key on demand', function () {
     forgetTestEnvironmentVariable('APP_KEY');
@@ -11,7 +14,10 @@ it('prints the stored private key and derives its public key on demand', functio
     try {
         withinTemporaryProject(function (string $directory, Filesystem $files) {
             $files->put($directory.'/.env', 'APP_KEY=base64:'.base64_encode(random_bytes(32))."\n");
-            $privateKey = resolve(Ed25519KeyGenerator::class)->generatePrivateKey('owner@example.com');
+            $identity = EC::createKey('Ed25519');
+            $options = ['comment' => 'owner@example.com'];
+            $privateKey = $identity->toString('OpenSSH', $options);
+            $publicKey = $identity->getPublicKey()->toString('OpenSSH', $options);
 
             putPhpConfiguration($files, $directory.'/config/dev_maintainer_secrets.php', [
                 'ssh_key' => Crypt::encryptString($privateKey),
@@ -21,9 +27,12 @@ it('prints the stored private key and derives its public key on demand', functio
                 ->expectsOutputToContain('-----BEGIN OPENSSH PRIVATE KEY-----')
                 ->assertSuccessful();
 
-            $this->artisan('ssh:public')
-                ->expectsOutputToContain('ssh-ed25519 ')
-                ->assertSuccessful();
+            $output = new BufferedOutput;
+            expect(Artisan::call('ssh:public', [], $output))->toBe(0)
+                ->and($output->fetch())->toBe('# Maintainer deployer key'.PHP_EOL.$publicKey.PHP_EOL);
+
+            expect(Artisan::call('ssh:public', ['--raw' => true], $output))->toBe(0)
+                ->and($output->fetch())->toBe($publicKey.PHP_EOL);
 
             expect(require $directory.'/config/dev_maintainer_secrets.php')
                 ->not->toHaveKey('rsa_public_key');

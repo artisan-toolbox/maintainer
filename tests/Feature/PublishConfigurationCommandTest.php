@@ -6,6 +6,7 @@ use Laravel\Prompts\ConfirmPrompt;
 use Laravel\Prompts\MultiSelectPrompt;
 use Laravel\Prompts\SelectPrompt;
 use Laravel\Prompts\TextPrompt;
+use phpseclib3\Crypt\EC;
 
 const PUBLISHABLE_CONFIGURATION_OPTIONS = [
     'maintainer' => 'Maintainer settings (config/dev_maintainer.php)',
@@ -15,6 +16,11 @@ const PUBLISHABLE_CONFIGURATION_OPTIONS = [
     'phpstan' => 'PHPStan (phpstan.neon)',
     'pest' => 'Pest / PHPUnit (phpunit.xml)',
     'deployer' => 'Deployer (deploy.php)',
+];
+
+const DEPLOYER_SSH_KEY_OPTIONS = [
+    'generate' => 'Generate a new key',
+    'import' => 'Import an existing private key',
 ];
 
 beforeEach(function () {
@@ -78,7 +84,8 @@ it('publishes Maintainer configuration with the development user prefix', functi
                     PUBLISHABLE_CONFIGURATION_OPTIONS,
                 )
                 ->expectsConfirmation('Add the selected configuration files to .gitignore?', 'yes')
-                ->expectsQuestion('Which email should identify the Maintainer SSH key?', 'developer@example.com')
+                ->expectsChoice('How would you like to configure the Deployer SSH key?', 'generate', DEPLOYER_SSH_KEY_OPTIONS)
+                ->expectsQuestion('What comment should identify the Deployer SSH key?', 'deployer@developer')
                 ->assertSuccessful();
 
             $secrets = require $directory.'/config/dev_maintainer_secrets.php';
@@ -95,7 +102,7 @@ it('publishes Maintainer configuration with the development user prefix', functi
                 ->not->toContain('OPENSSH PRIVATE KEY')
                 ->and($keys->privateKey())->toStartWith('-----BEGIN OPENSSH PRIVATE KEY-----')
                 ->and($keys->publicKey())->toStartWith('ssh-ed25519 ')
-                ->toEndWith(' developer@example.com')
+                ->toEndWith(' deployer@developer')
                 ->and($files->get($directory.'/config/dev_maintainer_secrets.php'))
                 ->toMatch("/'key' => env\\('APP_KEY'\\),\n    'ssh_key' => '[^']+',\n    'ai_providers' => \\[/")
                 ->toContain("env('OPENAI_API_KEY', '')")
@@ -144,13 +151,80 @@ it('requires an encryption key before publishing Maintainer secrets', function (
                 PUBLISHABLE_CONFIGURATION_OPTIONS,
             )
             ->expectsConfirmation('Add the selected configuration files to .gitignore?', 'no')
-            ->expectsQuestion('Which email should identify the Maintainer SSH key?', 'developer@example.com')
+            ->expectsChoice('How would you like to configure the Deployer SSH key?', 'generate', DEPLOYER_SSH_KEY_OPTIONS)
+            ->expectsQuestion('What comment should identify the Deployer SSH key?', 'deployer@developer')
             ->expectsOutputToContain('No Maintainer encryption key has been specified')
             ->assertFailed();
 
         expect($files->exists($directory.'/config/dev_maintainer_secrets.php'))->toBeFalse();
     });
 });
+
+it('imports an OpenSSH Ed25519 identity and encrypts it for Deployer', function () {
+    forgetTestEnvironmentVariable('APP_KEY');
+
+    try {
+        withinTemporaryProject(function (string $directory, Filesystem $files) {
+            $files->put($directory.'/composer.json', "{\"type\": \"project\"}\n");
+            $files->put($directory.'/.env', 'APP_KEY=base64:'.base64_encode(random_bytes(32))."\n");
+            $identity = EC::createKey('Ed25519');
+            $options = ['comment' => 'existing-deployer'];
+            $privateKey = $identity->toString('OpenSSH', $options);
+            $files->put($directory.'/existing key', $privateKey);
+
+            $this->artisan('config:publish')
+                ->expectsChoice('Which configuration files would you like to publish?', ['maintainer-secrets'], PUBLISHABLE_CONFIGURATION_OPTIONS)
+                ->expectsConfirmation('Add the selected configuration files to .gitignore?', 'no')
+                ->expectsChoice('How would you like to configure the Deployer SSH key?', 'import', DEPLOYER_SSH_KEY_OPTIONS)
+                ->expectsQuestion('Where is the Deployer SSH private key?', 'existing key')
+                ->assertSuccessful();
+
+            expect($files->get($directory.'/existing key'))->toBe($privateKey)
+                ->and($files->get($directory.'/config/dev_maintainer_secrets.php'))->not->toContain('OPENSSH PRIVATE KEY')
+                ->and(resolve(MaintainerSshKeys::class)->publicKey())->toBe($identity->getPublicKey()->toString('OpenSSH', $options));
+        });
+    } finally {
+        forgetTestEnvironmentVariable('APP_KEY');
+    }
+});
+
+it('rejects an unusable SSH key file and preserves the existing secrets', function (string $format, string $error) {
+    withinTemporaryProject(function (string $directory, Filesystem $files) use ($format, $error) {
+        $files->put($directory.'/composer.json', "{\"type\": \"project\"}\n");
+        $secrets = $directory.'/config/dev_maintainer_secrets.php';
+        putPhpConfiguration($files, $secrets, ['ssh_key' => 'existing-encrypted-key']);
+        $identity = EC::createKey('Ed25519');
+        $contents = match ($format) {
+            'public' => $identity->getPublicKey()->toString('OpenSSH'),
+            'encrypted' => $identity->withPassword('test-passphrase')->toString('OpenSSH', ['rounds' => 1]),
+            'ecdsa' => EC::createKey('nistp256')->toString('OpenSSH'),
+            'pkcs8' => $identity->toString('PKCS8'),
+            'malformed' => "-----BEGIN OPENSSH PRIVATE KEY-----\ninvalid\n-----END OPENSSH PRIVATE KEY-----\n",
+            'missing' => null,
+        };
+        if ($contents !== null) {
+            $files->put($directory.'/candidate-key', $contents);
+        }
+
+        $this->artisan('config:publish')
+            ->expectsChoice('Which configuration files would you like to publish?', ['maintainer-secrets'], PUBLISHABLE_CONFIGURATION_OPTIONS)
+            ->expectsConfirmation('Add the selected configuration files to .gitignore?', 'no')
+            ->expectsConfirmation('ARE YOU SURE you want to overwrite config/dev_maintainer_secrets.php?', 'yes')
+            ->expectsChoice('How would you like to configure the Deployer SSH key?', 'import', DEPLOYER_SSH_KEY_OPTIONS)
+            ->expectsQuestion('Where is the Deployer SSH private key?', $directory.'/candidate-key')
+            ->expectsOutputToContain($error)
+            ->assertFailed();
+
+        expect(require $secrets)->toHaveKey('ssh_key', 'existing-encrypted-key');
+    });
+})->with([
+    'public key' => ['public', 'Use a valid OpenSSH Ed25519 private key'],
+    'passphrase-protected key' => ['encrypted', 'Use a valid OpenSSH Ed25519 private key'],
+    'ECDSA key' => ['ecdsa', 'Use a valid OpenSSH Ed25519 private key'],
+    'PKCS8 key' => ['pkcs8', 'Use a valid OpenSSH Ed25519 private key'],
+    'malformed key' => ['malformed', 'Use a valid OpenSSH Ed25519 private key'],
+    'missing file' => ['missing', 'Unable to read the SSH private key file'],
+]);
 
 it('publishes Maintainer secrets without generating an SSH key for Laravel packages', function () {
     forgetTestEnvironmentVariable('APP_KEY');
@@ -175,7 +249,7 @@ it('publishes Maintainer secrets without generating an SSH key for Laravel packa
     });
 });
 
-it('does not request an email or rotate a key when secrets overwrite is declined', function () {
+it('does not prompt for or rotate a key when secrets overwrite is declined', function () {
     withinTemporaryProject(function (string $directory, Filesystem $files) {
         putPhpConfiguration($files, $directory.'/config/dev_maintainer_secrets.php', [
             'ssh_key' => 'keep-encrypted-key',

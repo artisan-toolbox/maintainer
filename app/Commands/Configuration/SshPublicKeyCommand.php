@@ -7,8 +7,9 @@ use Illuminate\Console\Attributes\Description;
 use Illuminate\Console\Attributes\Signature;
 use LaravelZero\Framework\Commands\Command;
 use RuntimeException;
+use Symfony\Component\Console\Output\OutputInterface;
 
-#[Signature('ssh:public')]
+#[Signature('ssh:public {--raw : Print only the SSH public key line}')]
 #[Description('Derive and print the Maintainer SSH Ed25519 public key')]
 final class SshPublicKeyCommand extends Command
 {
@@ -22,7 +23,12 @@ final class SshPublicKeyCommand extends Command
             return self::FAILURE;
         }
 
-        $this->output->writeln($publicKey);
+        $publicKey = preg_replace('/[\x00-\x1f\x7f]+/', ' ', $publicKey) ?? $publicKey;
+        if (! $this->option('raw')) {
+            $this->output->writeln('# Maintainer deployer key');
+        }
+
+        $this->output->writeln($publicKey, OutputInterface::OUTPUT_RAW);
 
         return self::SUCCESS;
     }

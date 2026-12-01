@@ -8,6 +8,8 @@ use App\Support\Git\GitignoreManager;
 use App\Support\ProjectPath;
 use App\Support\Quality\LaravelProjectType;
 use App\Support\Quality\LaravelProjectTypeDetector;
+use App\Support\Ssh\Ed25519KeyGenerator;
+use App\Support\Ssh\Ed25519KeyImporter;
 use Illuminate\Console\Attributes\Description;
 use Illuminate\Console\Attributes\Signature;
 use Illuminate\Filesystem\Filesystem;
@@ -33,6 +35,8 @@ final class PublishConfigurationCommand extends Command
         ConfigurationFilePublisher $publisher,
         GitignoreManager $gitignore,
         Filesystem $files,
+        Ed25519KeyGenerator $keyGenerator,
+        Ed25519KeyImporter $keyImporter,
     ): int {
         if (! $this->input->isInteractive()) {
             $this->components->error('The config:publish command requires interactive input to select configuration files and confirm overwrites.');
@@ -74,11 +78,11 @@ final class PublishConfigurationCommand extends Command
                     }
                 }
 
-                $email = $configuration === PublishableConfiguration::MaintainerSecrets
+                $privateKey = $configuration === PublishableConfiguration::MaintainerSecrets
                     && $projectType === LaravelProjectType::Application
-                    ? $this->sshKeyEmail()
+                    ? $this->sshPrivateKey($keyGenerator, $keyImporter)
                     : null;
-                $path = $publisher->publish($configuration, $projectRoot, $projectType, $overwrite, $email);
+                $path = $publisher->publish($configuration, $projectRoot, $projectType, $overwrite, $privateKey);
                 $this->components->twoColumnDetail("Published {$relativeDestination}", $path);
 
                 if ($configuration === PublishableConfiguration::MaintainerSecrets
@@ -172,15 +176,38 @@ final class PublishConfigurationCommand extends Command
         return LaravelProjectType::from($selected);
     }
 
-    private function sshKeyEmail(): string
+    private function sshPrivateKey(Ed25519KeyGenerator $keyGenerator, Ed25519KeyImporter $keyImporter): string
     {
-        return text(
-            label: 'Which email should identify the Maintainer SSH key?',
-            placeholder: 'developer@example.com',
-            required: 'An email address is required to generate the SSH key.',
-            validate: static fn (string $email): ?string => filter_var($email, FILTER_VALIDATE_EMAIL) !== false
-                ? null
-                : 'Enter a valid email address.',
+        $source = select(
+            label: 'How would you like to configure the Deployer SSH key?',
+            options: [
+                'generate' => 'Generate a new key',
+                'import' => 'Import an existing private key',
+            ],
+            default: 'generate',
         );
+
+        if ($source === 'import') {
+            return $keyImporter->fromFile(text(
+                label: 'Where is the Deployer SSH private key?',
+                placeholder: '~/.ssh/id_ed25519',
+                required: 'Enter the path to an SSH private key file.',
+                hint: 'Use an OpenSSH Ed25519 private key without a passphrase.',
+                transform: trim(...),
+            ));
+        }
+
+        $username = getenv('USER') ?: getenv('USERNAME') ?: 'local';
+        $comment = text(
+            label: 'What comment should identify the Deployer SSH key?',
+            default: "deployer@{$username}",
+            transform: trim(...),
+            required: 'Enter a comment for the SSH key.',
+            validate: static fn (string $comment): ?string => preg_match('/[\x00-\x1f\x7f]/', $comment) === 1
+                ? 'Enter a comment on a single line without control characters.'
+                : null,
+        );
+
+        return $keyGenerator->generatePrivateKey($comment);
     }
 }

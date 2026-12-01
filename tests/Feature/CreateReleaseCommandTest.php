@@ -8,9 +8,14 @@ use App\Commands\Versioning\CreateReleaseCommand;
 use App\Support\Ai\ReleaseChangeAnalyzer;
 use App\Support\BrowserLauncher;
 use App\Support\Configuration\MaintainerConfiguration;
+use App\Support\Git\CommitMessageMode;
+use App\Support\Git\CommitMessageReviewer;
+use App\Support\Git\CommitWorkflowPrompts;
+use App\Support\Git\GitFileSelector;
 use App\Support\Quality\QualityCheckPrompt;
 use App\Support\Quality\QualityCommand;
 use App\Support\Quality\QualityCommandAvailability;
+use App\Support\Quality\QualityCommitPrompt;
 use App\Support\Quality\QualityTool;
 use App\Support\Release\GitCliReleaseRepository;
 use App\Support\Release\GitHubReleaseGate;
@@ -29,6 +34,7 @@ use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Str;
 use Laravel\Ai\Prompts\AgentPrompt;
 use Laravel\Prompts\ConfirmPrompt;
+use Laravel\Prompts\MultiSearchPrompt;
 use Laravel\Prompts\SelectPrompt;
 use Laravel\Prompts\TextareaPrompt;
 use Symfony\Component\Console\Command\Command;
@@ -312,7 +318,7 @@ it('offers to deploy the published tag when a local recipe exists', function (st
 it('keeps a failed prepared release and publishes the exact same commit after all required CI passes', function (string $entryPoint, string|array $workflow) {
     withinTemporaryReleaseProject(function (string $directory, Filesystem $files) use ($entryPoint, $workflow): void {
         putPhpConfiguration($files, $directory.'/config/dev_maintainer.php', [
-            'release' => ['workflow' => $workflow],
+            'release' => ['workflow' => $entryPoint === 'quality' ? null : $workflow],
         ]);
         $files->put($directory.'/deploy.php', "<?php\n");
         new Process(['git', 'add', 'config/dev_maintainer.php', 'deploy.php'], $directory)->mustRun();
@@ -353,12 +359,42 @@ it('keeps a failed prepared release and publishes the exact same commit after al
             },
         ));
 
-        $this->artisan('release:create')
+        if ($entryPoint === 'quality') {
+            SelectPrompt::fallbackWhen(true);
+            $files->put($directory.'/phpunit.xml', "<phpunit/>\n");
+            $files->ensureDirectoryExists($directory.'/vendor/bin');
+            if (PHP_OS_FAMILY === 'Windows') {
+                $files->put($directory.'/vendor/bin/pest.bat', "@exit /b 0\r\n");
+            } else {
+                $files->put($directory.'/vendor/bin/pest', "<?php exit(0);\n");
+            }
+
+            app()->instance(QualityCommitPrompt::class, new QualityCommitPrompt(function () use ($files, $directory, $workflow): bool {
+                putPhpConfiguration($files, $directory.'/config/dev_maintainer.php', [
+                    'release' => ['workflow' => $workflow],
+                ]);
+
+                return true;
+            }));
+            app()->instance(CommitWorkflowPrompts::class, new CommitWorkflowPrompts(
+                reviewDiff: static fn (): bool => false,
+                messageMode: static fn (): CommitMessageMode => CommitMessageMode::Manual,
+            ));
+            app()->instance(GitFileSelector::class, new GitFileSelector(static fn (MultiSearchPrompt $prompt): array => array_keys($prompt->values)));
+            app()->instance(CommitMessageReviewer::class, new CommitMessageReviewer(static fn (): string => 'test: add PHPUnit configuration'));
+            $start = $this->artisan('quality:check', ['--tool' => ['pest']])
+                ->expectsQuestion('What would you like to do after creating the commit?', 'release');
+        } else {
+            $start = $this->artisan('release:create');
+        }
+
+        $start
             ->expectsOutputToContain('Waiting for GitHub Actions on 1.x.')
             ->expectsOutputToContain('Completed (failure)')
             ->expectsOutputToContain('concluded failure')
             ->expectsOutputToContain('release:create --resume')
-            ->assertFailed();
+            ->assertFailed()
+            ->run();
 
         $store = resolve(PreparedReleaseStore::class);
         $pending = $store->read($directory);
@@ -420,6 +456,7 @@ it('keeps a failed prepared release and publishes the exact same commit after al
     'direct command with one workflow' => ['cli', 'tests.yml'],
     'versioning menu with one workflow' => ['menu', 'tests.yml'],
     'direct command with tests and coverage' => ['cli', ['tests.yml', 'coverage.yml']],
+    'CI commit and release with workflows enabled after the local checks' => ['quality', ['tests.yml', 'coverage.yml']],
 ]);
 
 it('requires interactive input for a new gated release before contacting GitHub', function (): void {
