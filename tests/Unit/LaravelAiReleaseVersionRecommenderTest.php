@@ -124,6 +124,19 @@ it('retains a grounded public change among maintenance fragments', function () {
     });
 });
 
+it('considers public changes after the first sixteen files', function () {
+    $files = ['src/ZZExports.php' => 'public function exportCsv(): string'];
+    foreach (range(1, 20) as $number) {
+        $files["src/Maintenance{$number}.php"] = "// Maintenance {$number}";
+    }
+
+    withReleaseVersionDiff($files, function (Closure $recommend): void {
+        ReleaseVersionAgent::fake([versionReportFixture('2.4.0', '+public function exportCsv(): string')])->preventStrayPrompts();
+
+        expect($recommend()->version)->toBe('2.4.0');
+    });
+});
+
 it('recognizes a shipped reusable workflow input as a public package capability', function () {
     withReleaseVersionDiff(['.github/workflows/release.yml' => "on:\n  workflow_call:\n    inputs:\n      dry-run:\n        type: boolean"], function (Closure $recommend): void {
         ReleaseVersionAgent::fake([versionReportFixture('2.4.0', '+      dry-run:')]);

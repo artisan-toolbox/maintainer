@@ -5,6 +5,7 @@ namespace App\Support\Ai;
 use App\Ai\Agents\ReleaseNotesAgent;
 use App\Support\Release\ReleaseChangeSet;
 use Illuminate\Support\Str;
+use Laravel\Ai\Ai;
 use Laravel\Ai\Responses\StructuredAgentResponse;
 use RuntimeException;
 
@@ -18,25 +19,33 @@ final readonly class LaravelAiReleaseNotesGenerator implements ReleaseNotesGener
     public function generate(string $provider, string $version, ReleaseChangeSet $changes): ReleaseNotes
     {
         $locale = $this->locales->forProjectArtifacts();
-        $response = ReleaseNotesAgent::make()->prompt(
-            <<<PROMPT
+        $model = $this->models->for('release_notes', $provider) ?? Ai::textProvider($provider)->cheapestTextModel();
+        $commits = trim($changes->commits) === '' ? '' : "COMMITS\n{$changes->commits}\n\n";
+        $prompt = <<<PROMPT
             Create the GitHub release notes for version {$version}.
-            Write the title, headings, and items in the language of project locale {$locale}.
+            Write the title, headings, and highlights in the language of project locale {$locale}.
 
-            COMMITS
-            {$changes->commits}
-
-            RELEASE CHANGE SUMMARY
+            {$commits}RELEASE CHANGE SUMMARY
             {$changes->diff}
-            PROMPT,
-            provider: $provider,
-            model: $this->models->for('release_notes', $provider),
-        );
+            PROMPT;
+        $request = static function () use ($prompt, $provider, $model): array {
+            $response = ReleaseNotesAgent::make()->prompt($prompt, provider: $provider, model: $model);
 
-        throw_unless($response instanceof StructuredAgentResponse, RuntimeException::class, 'The AI provider did not return structured release notes.');
+            throw_unless($response instanceof StructuredAgentResponse, RuntimeException::class, 'The AI provider did not return structured release notes.');
 
-        $title = $this->line($response['title'] ?? null, 'release title');
-        $sections = $response['sections'] ?? null;
+            return $response->toArray();
+        };
+        $validate = fn (array $payload): ReleaseNotes => $this->notes($payload, $version, $locale);
+
+        return $changes->checkpoint?->remember('release-notes-v1', compact('provider', 'model', 'prompt'), $request, $validate)
+            ?? $validate($request());
+    }
+
+    /** @param  array<array-key, mixed>  $payload */
+    private function notes(array $payload, string $version, string $locale): ReleaseNotes
+    {
+        $title = $this->line($payload['title'] ?? null, 'release title');
+        $sections = $payload['sections'] ?? null;
 
         throw_unless(
             is_array($sections) && array_is_list($sections) && $sections !== [],

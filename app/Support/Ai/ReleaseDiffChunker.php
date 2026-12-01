@@ -2,24 +2,29 @@
 
 namespace App\Support\Ai;
 
+use Closure;
+
 final readonly class ReleaseDiffChunker
 {
     private const int DEFAULT_MAX_CHARACTERS = 24_000;
 
-    private const int DEFAULT_MAX_CHUNKS = 16;
-
     public function __construct(
         private int $maxCharacters = self::DEFAULT_MAX_CHARACTERS,
-        private int $maxChunks = self::DEFAULT_MAX_CHUNKS,
+        private ?int $maxChunks = null,
     ) {}
 
-    public function chunk(string $diff, bool $omitDevelopmentAiFiles = false): ReleaseDiffContext
+    /** @param  (Closure(string, string): bool)|null  $groupBy */
+    public function chunk(string $diff, bool $omitDevelopmentAiFiles = false, ?Closure $groupBy = null): ReleaseDiffContext
     {
         $sections = preg_split('/(?=^diff --git )/m', trim($diff), -1, PREG_SPLIT_NO_EMPTY) ?: [];
         $chunks = [];
         $omittedFiles = [];
         $paths = [];
+        $groups = [];
         $truncated = false;
+        $chunk = '';
+        $chunkPaths = [];
+        $chunkGroup = false;
 
         foreach ($sections as $section) {
             $path = $this->path($section);
@@ -30,22 +35,41 @@ final readonly class ReleaseDiffChunker
                 continue;
             }
 
-            foreach ($this->split($section) as $part) {
-                if (count($chunks) >= $this->maxChunks) {
-                    $truncated = true;
+            $group = $groupBy !== null && $groupBy($path ?? '', $section);
 
+            foreach ($this->split($section) as $part) {
+                if ($chunk !== '' && ($group !== $chunkGroup || strlen($chunk) + strlen($part) > $this->maxCharacters)) {
+                    $chunks[] = $chunk;
+                    $paths[] = $chunkPaths;
+                    $groups[] = $chunkGroup;
+                    $chunk = '';
+                    $chunkPaths = [];
+                }
+
+                if ($this->maxChunks !== null && count($chunks) >= $this->maxChunks) {
+                    $truncated = true;
                     break 2;
                 }
 
-                $chunks[] = $part;
-                $paths[] = $path;
+                $chunk .= $part;
+                $chunkGroup = $group;
+                if ($path !== null && ! in_array($path, $chunkPaths, true)) {
+                    $chunkPaths[] = $path;
+                }
             }
+        }
+
+        if ($chunk !== '') {
+            $chunks[] = $chunk;
+            $paths[] = $chunkPaths;
+            $groups[] = $chunkGroup;
         }
 
         $hasAnalyzableChanges = $chunks !== [];
 
         if (! $hasAnalyzableChanges) {
-            $paths[] = null;
+            $paths[] = [];
+            $groups[] = false;
             $chunks[] = 'No textual source diff remains after generated files and dependency lock files were omitted.';
         }
 
@@ -55,6 +79,7 @@ final readonly class ReleaseDiffChunker
             $truncated,
             $hasAnalyzableChanges,
             $paths,
+            $groups,
         );
     }
 

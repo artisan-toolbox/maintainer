@@ -24,6 +24,7 @@ use App\Support\Release\ReleaseTitleReviewer;
 use App\Support\Release\ReleaseVersionSelector;
 use Illuminate\Contracts\Console\Kernel;
 use Illuminate\Filesystem\Filesystem;
+use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Str;
 use Laravel\Ai\Prompts\AgentPrompt;
@@ -572,6 +573,59 @@ it('identifies release change analysis failures and rolls back the worktree', fu
             ->assertFailed();
 
         expect(resolve(FakeReleaseGitRepository::class)->rolledBack)->toBeTrue();
+    });
+});
+
+it('resumes completed changelog batches after a provider timeout', function () {
+    withinTemporaryReleaseProject(function (string $directory, Filesystem $files): void {
+        $git = static fn (string ...$arguments): string => trim(new Process(['git', ...$arguments], $directory)->mustRun()->getOutput());
+        $git('init', '--bare', 'vendor/origin.git');
+        $git('remote', 'add', 'origin', 'vendor/origin.git');
+        $git('push', '-u', 'origin', 'HEAD');
+
+        for ($number = 1; $number <= 18; $number++) {
+            $files->append($directory.'/example.txt', "Fixture change {$number}\n");
+            $git('add', 'example.txt');
+            $git('commit', '-m', "fix: Describe fixture change {$number}");
+        }
+
+        $head = $git('rev-parse', 'HEAD');
+        $hashes = explode("\n", $git('log', '--format=%h', '1.0.0..HEAD'));
+        $timeoutHash = $hashes[9];
+        $providerTimesOut = true;
+        $completed = [];
+        ReleaseChangelogAgent::fake(function (string $prompt) use ($hashes, $timeoutHash, &$providerTimesOut, &$completed): array {
+            $batch = array_filter($hashes, fn (string $hash): bool => str_contains($prompt, $hash));
+
+            throw_if($providerTimesOut && in_array($timeoutHash, $batch, true), ConnectionException::class, 'cURL error 28: Operation timed out');
+
+            array_push($completed, ...$batch);
+
+            return ['entries' => []];
+        });
+
+        app()->instance(ReleaseGitRepository::class, resolve(GitCliReleaseRepository::class));
+
+        $this->artisan('release:create')
+            ->expectsOutputToContain('Operation timed out')
+            ->expectsOutputToContain('Run release:create again to reuse completed AI requests.')
+            ->assertFailed();
+
+        expect($completed)->not->toBeEmpty()
+            ->and($git('rev-parse', 'HEAD'))->toBe($head)
+            ->and($git('status', '--porcelain'))->toBe('')
+            ->and(resolve(FakeGitHubReleasePublisher::class)->published)->toBeNull();
+
+        $providerTimesOut = false;
+        $this->artisan('release:create')
+            ->expectsOutputToContain('Reusing completed AI requests')
+            ->assertSuccessful();
+
+        $changelog = $files->get($directory.'/CHANGELOG.md');
+        foreach ($hashes as $hash) {
+            expect(substr_count($changelog, "(`{$hash}`)"))->toBe(1)
+                ->and(count(array_keys($completed, $hash, true)))->toBe(1);
+        }
     });
 });
 

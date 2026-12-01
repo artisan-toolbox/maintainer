@@ -39,6 +39,8 @@ CI now runs Pest and checks the same distributed PHAR on PHP 8.5 and 8.6 on Ubun
 
 ## [Unreleased]
 
+- Keep the complete commit inventory for the release changelog and process it in bounded AI batches. Retry transient failures and split batches after repeated timeouts or provider size limits. Rerun `release:create` to reuse completed content requests with matching inputs.
+- Group small files in release diff fragments and analyze eligible files beyond the previous 16-fragment limit. Generate GitHub release highlights from a compact excerpt of the validated changelog.
 - Build the release executable with the selected version so the CLI reports the same version as its package.
 - Identify the published CI action, strict quality checks, parallel Pest settings, and release options in the Boost usage skill.
 - Run the Maintainer test suite and check the same distributed PHAR on PHP 8.5 and 8.6 across Ubuntu and Windows.

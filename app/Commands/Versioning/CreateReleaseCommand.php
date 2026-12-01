@@ -25,6 +25,7 @@ use App\Support\Release\PackageJsonVersionWriter;
 use App\Support\Release\PreparedRelease;
 use App\Support\Release\PreparedReleaseStore;
 use App\Support\Release\ReadmeHeadWriter;
+use App\Support\Release\ReleaseAiCheckpoint;
 use App\Support\Release\ReleaseChangeSet;
 use App\Support\Release\ReleaseDiffReviewer;
 use App\Support\Release\ReleaseGitRepository;
@@ -197,8 +198,15 @@ final class CreateReleaseCommand extends Command implements SignalableCommandInt
         }
 
         $operation = 'complete the release workflow';
+        $checkpoint = null;
 
         try {
+            $operation = 'locate the release AI checkpoint';
+            $checkpoint = ReleaseAiCheckpoint::forProject($projectRoot);
+            if ($checkpoint->hasResults()) {
+                $this->components->info('Reusing completed AI requests whose inputs still match.');
+            }
+
             $operation = 'fetch GitHub releases';
             $latestVersion = spin(
                 fn () => $latestGitHubRelease->forMajor($projectRoot, $major, $repository),
@@ -278,6 +286,7 @@ final class CreateReleaseCommand extends Command implements SignalableCommandInt
 
             $operation = 'collect release changes';
             $changes = $git->changesSince($projectRoot, $latestVersion?->value());
+            $changes = new ReleaseChangeSet($changes->diff, $changes->commits, $checkpoint);
             $changelogProvider = $configuredAiProvider->for('release_changelog_update');
             $operation = 'analyze release changes with AI';
             $analyzedChanges = $aiProgress->runFragments(
@@ -287,9 +296,10 @@ final class CreateReleaseCommand extends Command implements SignalableCommandInt
                 fn () => $releaseChangeAnalyzer->analyze($changelogProvider, $changes),
             );
             $operation = 'generate the release changelog';
-            $changelogEntries = $aiProgress->run(
+            $changelogEntries = $aiProgress->runFragments(
                 $this->components,
                 'Building the changelog',
+                $animateAiProgress,
                 fn () => $changelogGenerator->generate($changelogProvider, $selectedVersion, $analyzedChanges),
             );
             $notesProvider = $configuredAiProvider->for('release_notes');
@@ -364,6 +374,7 @@ final class CreateReleaseCommand extends Command implements SignalableCommandInt
                 );
                 $preparedReleases->write($projectRoot, $prepared);
                 $releaseRollback->disarm();
+                $checkpoint->clear();
 
                 $operation = 'publish the prepared GitHub release';
                 try {
@@ -405,6 +416,7 @@ final class CreateReleaseCommand extends Command implements SignalableCommandInt
                 'Publishing the GitHub release...',
             );
             $this->components->twoColumnDetail('GitHub release', $releaseUrl);
+            $checkpoint->clear();
 
             $operation = 'run the after-versioning callback';
             $this->finishRelease($lifecycle, $versionableClass, $currentVersion, $selectedVersion);
@@ -423,6 +435,9 @@ final class CreateReleaseCommand extends Command implements SignalableCommandInt
             }
 
             $this->components->error("Unable to {$operation}: ".$exception->getMessage());
+            if ($checkpoint?->hasResults()) {
+                $this->components->info('Run release:create again to reuse completed AI requests.');
+            }
 
             return self::FAILURE;
         }
@@ -626,13 +641,14 @@ final class CreateReleaseCommand extends Command implements SignalableCommandInt
                 $entry->hash,
                 $entry->title,
                 PHP_EOL,
-                $entry->description,
+                Str::limit($entry->description, 240, '…', preserveWords: true),
             ))
             ->implode(PHP_EOL.PHP_EOL);
 
         return new ReleaseChangeSet(
-            Str::limit($summary, 40_000, PHP_EOL.'… additional changelog entries omitted'),
-            $changes->commits,
+            Str::limit($summary, 12_000, PHP_EOL.'… additional changelog entries omitted'),
+            '',
+            $changes->checkpoint,
         );
     }
 }

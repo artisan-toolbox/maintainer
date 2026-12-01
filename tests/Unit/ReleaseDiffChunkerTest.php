@@ -30,7 +30,20 @@ DIFF;
         ->and($context->truncated)->toBeFalse();
 });
 
-it('caps the number of fragments sent to AI', function () {
+it('keeps all small files in bounded fragments', function () {
+    $diff = implode('', array_map(
+        fn (int $number): string => "diff --git a/file{$number} b/file{$number}\n+change {$number}\n",
+        range(1, 20),
+    ));
+
+    $context = new ReleaseDiffChunker()->chunk($diff);
+
+    expect($context->chunks)->toHaveCount(1)
+        ->and($context->chunks[0])->toContain('+change 20')
+        ->and($context->truncated)->toBeFalse();
+});
+
+it('caps the number of fragments when explicitly requested', function () {
     $diff = implode("\n", array_map(
         fn (int $number): string => "diff --git a/src/File{$number}.php b/src/File{$number}.php\n+change {$number}",
         range(1, 5),

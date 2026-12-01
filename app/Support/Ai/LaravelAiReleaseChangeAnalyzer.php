@@ -5,14 +5,13 @@ namespace App\Support\Ai;
 use App\Ai\Agents\ReleaseDiffSummaryAgent;
 use App\Support\Release\ReleaseChangeSet;
 use Illuminate\Support\Str;
+use Laravel\Ai\Ai;
 use Laravel\Ai\Responses\StructuredAgentResponse;
 use RuntimeException;
 
 final readonly class LaravelAiReleaseChangeAnalyzer implements ReleaseChangeAnalyzer
 {
     private const int MAX_SUMMARY_CHARACTERS = 1_000;
-
-    private const int MAX_COMMIT_CHARACTERS = 12_000;
 
     public function __construct(
         private ReleaseDiffChunker $chunker,
@@ -24,7 +23,7 @@ final readonly class LaravelAiReleaseChangeAnalyzer implements ReleaseChangeAnal
     public function analyze(string $provider, ReleaseChangeSet $changes): ReleaseChangeSet
     {
         $context = $this->chunker->chunk($changes->diff);
-        $model = $this->models->for('release_changelog_update', $provider);
+        $model = $this->models->for('release_changelog_update', $provider) ?? Ai::textProvider($provider)->cheapestTextModel();
         $locale = $this->locales->forProjectArtifacts();
         $summaries = [];
         $total = count($context->chunks);
@@ -32,28 +31,34 @@ final readonly class LaravelAiReleaseChangeAnalyzer implements ReleaseChangeAnal
         foreach ($context->chunks as $index => $chunk) {
             $number = $index + 1;
             $agent = new ReleaseDiffSummaryAgent($this->progress->fragment($number, $total));
-            $response = $agent->prompt(
-                <<<PROMPT
+            $prompt = <<<PROMPT
                 Summarize release diff fragment {$number} of {$total}.
                 Write the summary in the language of project locale {$locale}.
 
                 GIT DIFF FRAGMENT
                 {$chunk}
-                PROMPT,
-                provider: $provider,
-                model: $model,
-            );
+                PROMPT;
+            $request = static function () use ($agent, $prompt, $provider, $model): array {
+                $response = $agent->prompt($prompt, provider: $provider, model: $model);
 
-            throw_unless($response instanceof StructuredAgentResponse, RuntimeException::class, 'The AI provider did not return a structured diff summary.');
+                throw_unless($response instanceof StructuredAgentResponse, RuntimeException::class, 'The AI provider did not return a structured diff summary.');
 
-            $summary = $response['summary'] ?? null;
+                return $response->toArray();
+            };
+            $validate = static function (array $payload): string {
+                $summary = $payload['summary'] ?? null;
 
-            throw_unless(is_string($summary) && trim($summary) !== '', RuntimeException::class, 'The AI provider returned an empty diff summary.');
+                throw_unless(is_string($summary) && trim($summary) !== '', RuntimeException::class, 'The AI provider returned an empty diff summary.');
+
+                return Str::limit(trim($summary), self::MAX_SUMMARY_CHARACTERS, '…');
+            };
+            $summary = $changes->checkpoint?->remember('diff-summary-v1', compact('provider', 'model', 'prompt'), $request, $validate)
+                ?? $validate($request());
 
             $summaries[] = sprintf(
                 'Fragment %d: %s',
                 $number,
-                Str::limit(trim($summary), self::MAX_SUMMARY_CHARACTERS, '…'),
+                $summary,
             );
         }
 
@@ -71,7 +76,8 @@ final readonly class LaravelAiReleaseChangeAnalyzer implements ReleaseChangeAnal
 
         return new ReleaseChangeSet(
             implode("\n\n", $summaries),
-            Str::limit($changes->commits, self::MAX_COMMIT_CHARACTERS, "\n… additional commits omitted"),
+            $changes->commits,
+            $changes->checkpoint,
         );
     }
 }

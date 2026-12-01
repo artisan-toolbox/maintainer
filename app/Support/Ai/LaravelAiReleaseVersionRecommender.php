@@ -30,7 +30,7 @@ final readonly class LaravelAiReleaseVersionRecommender implements ReleaseVersio
     ): ?ReleaseVersionRecommendation {
         $diff = $this->diffGenerator->generate($projectRoot, $latestVersion->value());
         $isApplication = $this->projectTypeDetector->detect($projectRoot) === LaravelProjectType::Application;
-        $context = $this->chunker->chunk($diff, omitDevelopmentAiFiles: $isApplication);
+        $context = $this->chunker->chunk($diff, omitDevelopmentAiFiles: $isApplication, groupBy: $this->allowsPublicChange(...));
 
         if (! $context->hasAnalyzableChanges) {
             return null;
@@ -50,8 +50,8 @@ final readonly class LaravelAiReleaseVersionRecommender implements ReleaseVersio
         $total = count($context->chunks);
 
         foreach ($context->chunks as $index => $chunk) {
-            $path = $context->paths[$index] ?? '';
-            $eligible = $this->allowsPublicChange($path, $chunk) ? $stable : [$patch];
+            $eligible = $context->groups[$index] ? $stable : [$patch];
+            $changedFiles = implode(', ', $context->paths[$index]);
             $number = $index + 1;
             $agent = new ReleaseVersionAgent($eligible, $options, $locale, $this->progress->fragment($number, $total));
             $response = $agent->prompt(
@@ -62,7 +62,7 @@ final readonly class LaravelAiReleaseVersionRecommender implements ReleaseVersio
                 Available release options:
                 {$menu}
 
-                Changed file: {$path}
+                Changed files: {$changedFiles}
                 GIT DIFF FRAGMENT
                 {$chunk}
                 PROMPT,

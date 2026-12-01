@@ -4,19 +4,29 @@ declare(strict_types=1);
 
 namespace App\Ai\Agents;
 
+use Closure;
 use Illuminate\Contracts\JsonSchema\JsonSchema;
 use Illuminate\JsonSchema\Types\Type;
 use Laravel\Ai\Attributes\Strict;
 use Laravel\Ai\Attributes\UseCheapestModel;
 use Laravel\Ai\Contracts\Agent;
+use Laravel\Ai\Contracts\HasMiddleware;
 use Laravel\Ai\Contracts\HasStructuredOutput;
 use Laravel\Ai\Promptable;
 
 #[Strict]
 #[UseCheapestModel]
-final class ReleaseChangelogAgent implements Agent, HasStructuredOutput
+final readonly class ReleaseChangelogAgent implements Agent, HasMiddleware, HasStructuredOutput
 {
     use Promptable;
+
+    public function __construct(private ?Closure $batchProgress = null) {}
+
+    /** @return list<Closure> */
+    public function middleware(): array
+    {
+        return $this->batchProgress === null ? [] : [$this->batchProgress];
+    }
 
     public function instructions(): string
     {

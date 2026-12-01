@@ -62,3 +62,18 @@ it('summarizes bounded diff fragments into reusable release context', function (
     ReleaseDiffSummaryAgent::assertPrompted(fn (AgentPrompt $prompt): bool => str_contains($prompt->prompt, 'GIT DIFF FRAGMENT')
         && $prompt->model === 'gpt-6.2-sol');
 });
+
+it('keeps the complete commit inventory for the changelog', function () {
+    ReleaseDiffSummaryAgent::fake([['summary' => 'Documents the fixture.']]);
+    $commits = implode("\n", array_map(
+        fn (int $number): string => sprintf('%08x %s', $number, str_repeat('fixture ', 14)),
+        range(1, 160),
+    ));
+
+    $analysis = resolve(LaravelAiReleaseChangeAnalyzer::class)->analyze('openai', new ReleaseChangeSet(
+        "diff --git a/src/Feature.php b/src/Feature.php\n+change\n",
+        $commits,
+    ));
+
+    expect(hash('sha256', $analysis->commits))->toBe(hash('sha256', $commits));
+});
