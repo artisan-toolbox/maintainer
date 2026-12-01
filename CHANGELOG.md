@@ -1,5 +1,20 @@
 # Changelog
 
+## [1.14.6] - 2026-12-01
+
+### Features
+
+- **Offer to release after an interactive commit** (`db23787`)
+  The interactive `commit` command and Versioning › New Git commit now ask, before file selection, whether to Commit (the default) or Commit and release. Commit-only still offers to push. A release starts only after the commit succeeds and propagates its exit code if it fails. Use `--release` or `--no-release` to skip the prompt; existing interactive scripts can pass `--no-release` to preserve commit-only behavior. The quality workflow offers the same choice after checks pass. Failed checks force commit-only mode, and declining follow-up checks after `quality:fix` still allows a commit without offering a release. Release creation refreshes configuration before reading `release.workflow`, so workflows enabled after local checks are picked up. The documentation clarifies that configured GitHub Actions workflows must pass on the prepared release commit before its tag is published. Tests verify that a CI failure preserves the prepared commit and that `release:create --resume` publishes that same commit once the required workflows pass.
+
+- **Import an existing Deployer SSH key when publishing secrets** (`4aa2d7e`)
+  When publishing Laravel application secrets with `config:publish`, users can generate a Deployer SSH key with an editable `deployer@{username}` comment or import a valid, passphrase-free OpenSSH Ed25519 private key from a file. The selected private key is encrypted and stored in `ssh_key`. Direct callers must update calls to `ConfigurationFilePublisher::publish()` and `MaintainerSecretsTemplate::contents()` to pass private key material. CLI tests also verify that `ssh:public` labels the derived public key with `# Maintainer deployer key`, while `ssh:public --raw` prints only the key.
+
+### Fixes
+
+- **Avoid false positives in PHAR private-key scans** (`09a3f92`)
+  Update PHAR credential checks so the OpenSSH format marker in `Ed25519KeyImporter.php` is not mistaken for private key material. Regression tests verify that the scan still detects actual private keys, including PEM with CRLF line endings, escaped newlines, and encrypted PEM. Credential and template-formatting tests now share a helper that reads `MAINTAINER_TEST_PHAR` and defaults to `builds/maintainer`. No production code changes are required.
+
 ## [1.14.5] - 2026-12-01
 
 ### Features
