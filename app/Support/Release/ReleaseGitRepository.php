@@ -18,7 +18,7 @@ interface ReleaseGitRepository
 
     public function githubOrigin(string $projectRoot): string;
 
-    public function pushReleaseCommit(string $projectRoot, PreparedRelease $release): void;
+    public function pushReleaseCommit(string $projectRoot, ReleaseCommit $release): void;
 
     public function pushReleaseTag(string $projectRoot, PreparedRelease $release): void;
 

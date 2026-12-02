@@ -9,6 +9,8 @@ final class GitWorkingTree
 {
     /**
      * Determine whether the Git working tree has no staged, unstaged, or untracked changes.
+     *
+     * @phpstan-impure
      */
     public function isClean(string $projectRoot): bool
     {

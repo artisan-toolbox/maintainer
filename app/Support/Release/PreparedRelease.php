@@ -2,31 +2,20 @@
 
 namespace App\Support\Release;
 
-final readonly class PreparedRelease
+final readonly class PreparedRelease extends ReleaseCommit
 {
     /** @param non-empty-list<GitHubReleaseWorkflow> $workflows */
     public function __construct(
-        public string $repository,
-        public array $workflows,
-        public string $branch,
-        public string $commit,
+        string $repository,
+        array $workflows,
+        string $branch,
+        string $commit,
         public string $currentVersion,
         public string $version,
         public string $title,
         public string $body,
-    ) {}
-
-    /** @param list<GitHubReleaseWorkflow> $workflows */
-    public function requiresWorkflows(array $workflows): bool
-    {
-        if (count($this->workflows) !== count($workflows)) {
-            return false;
-        }
-
-        return array_all($this->workflows, static fn (GitHubReleaseWorkflow $required): bool => array_any(
-            $workflows,
-            $required->matches(...),
-        ));
+    ) {
+        parent::__construct($repository, $workflows, $branch, $commit);
     }
 
     /** @param non-empty-list<GitHubReleaseWorkflow> $workflows */

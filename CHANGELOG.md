@@ -83,6 +83,7 @@ CI now runs Pest and checks the same distributed PHAR on PHP 8.5 and 8.6 on Ubun
 
 ### Fixes
 
+- With `release.workflow` configured, **Commit and release** pushes the work commit and waits for its GitHub Actions checks before preparing the next version. The required workflows must also pass on the prepared release commit before Maintainer creates the tag. If either wait fails, resume from **Versioning › GitHub releases** or run `release:create --resume` on the saved commit.
 - Accept SSH key format markers in source code during PHAR validation and continue to flag private key material. Set `MAINTAINER_TEST_PHAR` to inspect a separately built candidate with both the archive and executable tests.
 - Reload the release configuration when starting the release workflow, including after an interactive quality check and work commit. Require the configured GitHub Actions workflows to pass on the prepared release commit before publishing its tag.
 - Use the first preferred macOS language for AI release recommendation explanations when the terminal does not supply a language, including when it reports `C.UTF-8`. An explicit feedback locale takes precedence. Generated project text uses its own locale setting.

@@ -61,9 +61,9 @@ The unreleased CLI preview offers the same choice for `php vendor/bin/maintainer
 
 The published `config/maintainer.php` sets `release.workflow` to `null`. To require CI before publication, use a workflow filename such as `tests.yml`. In Maintainer 1.14.0 and later, use `['tests.yml', 'coverage.yml']` to require two separate workflows. Every required workflow must run on pushes to the release branch and pass on the exact commit Maintainer will tag. If coverage is a job inside `tests.yml`, use the single filename and make the workflow require a successful result from that job.
 
-The unreleased CLI preview reloads `release.workflow` when the release starts, including when you choose **Commit and release** after an interactive check.
+The unreleased CLI preview reloads `release.workflow` when the release starts. When you choose **Commit and release** with a required workflow configured, Maintainer first pushes the work commit and waits for its checks. After they pass, choose the next version and review the release as usual. Maintainer waits for the required workflows again on the prepared release commit before it creates the tag.
 
-Maintainer reports the workflow state and run link while waiting. If waiting or publishing fails, stay on the prepared commit and reopen **Versioning › GitHub releases**. Confirm the prompt to resume the displayed version. For direct invocation, use `php vendor/bin/maintainer release:create --resume`.
+Maintainer reports the workflow state and run link while waiting. If waiting or publishing fails, stay on the saved commit and reopen **Versioning › GitHub releases**. Confirm the prompt to continue from the displayed commit or version. For direct invocation, use `php vendor/bin/maintainer release:create --resume`. Resuming from the work commit requires an interactive terminal for version selection and review.
 
 After a successful interactive release, Maintainer offers to deploy the published tag when a local Deployer recipe is present. The default is no. On confirmation, the existing deploy command uses the detected recipe and the published tag. A deployment failure leaves the GitHub release published.
 

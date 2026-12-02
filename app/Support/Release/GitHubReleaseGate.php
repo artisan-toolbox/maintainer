@@ -78,7 +78,7 @@ final readonly class GitHubReleaseGate
     /** @param (Closure(GitHubWorkflowProgress): void)|null $onProgress */
     public function waitForSuccess(
         string $projectRoot,
-        PreparedRelease $release,
+        ReleaseCommit $release,
         int $timeoutSeconds = 900,
         ?Closure $onProgress = null,
     ): void {
@@ -128,7 +128,7 @@ final readonly class GitHubReleaseGate
      */
     private function poll(
         string $projectRoot,
-        PreparedRelease $release,
+        ReleaseCommit $release,
         GitHubWorkflowWait $watch,
         int|float $startedAt,
         int|float $deadline,
@@ -177,7 +177,7 @@ final readonly class GitHubReleaseGate
      */
     private function reportProgress(
         string $projectRoot,
-        PreparedRelease $release,
+        ReleaseCommit $release,
         GitHubWorkflowWait $watch,
         ?array $run,
         int|float $startedAt,
@@ -230,7 +230,7 @@ final readonly class GitHubReleaseGate
     }
 
     /** @return array{status: string, conclusion: string, url: string, id: int|null, attempt: int|null}|null */
-    private function runForRelease(string $output, PreparedRelease $release, GitHubReleaseWorkflow $workflow): ?array
+    private function runForRelease(string $output, ReleaseCommit $release, GitHubReleaseWorkflow $workflow): ?array
     {
         try {
             $runs = json_decode($output, true, flags: JSON_THROW_ON_ERROR);
@@ -305,7 +305,7 @@ final readonly class GitHubReleaseGate
     }
 
     /** @return list<string> */
-    private function activeJobs(string $projectRoot, PreparedRelease $release, int $runId, int $attempt, float $timeout): array
+    private function activeJobs(string $projectRoot, ReleaseCommit $release, int $runId, int $attempt, float $timeout): array
     {
         try {
             $process = $this->process([

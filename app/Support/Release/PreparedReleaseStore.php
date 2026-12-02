@@ -11,7 +11,7 @@ final readonly class PreparedReleaseStore
 {
     public function __construct(private Filesystem $files) {}
 
-    public function read(string $projectRoot): ?PreparedRelease
+    public function read(string $projectRoot): ?ReleaseCommit
     {
         $path = $this->path($projectRoot);
 
@@ -30,7 +30,17 @@ final readonly class PreparedReleaseStore
                 && is_string($release['repository'] ?? null)
                 && is_string($release['branch'] ?? null)
                 && is_string($release['commit'] ?? null)
-                && is_string($release['currentVersion'] ?? null)
+                && (! array_key_exists('stage', $release) || $release['stage'] === 'intent'),
+            RuntimeException::class,
+            'The local prepared release record is invalid.',
+        );
+
+        if (($release['stage'] ?? null) === 'intent') {
+            return new ReleaseCommit($release['repository'], $this->readWorkflows($release), $release['branch'], $release['commit']);
+        }
+
+        throw_unless(
+            is_string($release['currentVersion'] ?? null)
                 && is_string($release['version'] ?? null)
                 && is_string($release['title'] ?? null)
                 && is_string($release['body'] ?? null),
@@ -50,9 +60,10 @@ final readonly class PreparedReleaseStore
         );
     }
 
-    public function write(string $projectRoot, PreparedRelease $release): void
+    public function write(string $projectRoot, ReleaseCommit $release): void
     {
-        $this->files->replace($this->path($projectRoot), json_encode($release, flags: JSON_THROW_ON_ERROR));
+        $record = $release instanceof PreparedRelease ? $release : ['stage' => 'intent', ...get_object_vars($release)];
+        $this->files->replace($this->path($projectRoot), json_encode($record, flags: JSON_THROW_ON_ERROR));
     }
 
     public function delete(string $projectRoot): void
@@ -70,7 +81,7 @@ final readonly class PreparedReleaseStore
      */
     private function readWorkflows(array $release): array
     {
-        if (! array_key_exists('workflows', $release)) {
+        if (! array_key_exists('stage', $release) && ! array_key_exists('workflows', $release)) {
             $legacy = $release['workflow'] ?? null;
             throw_unless(
                 is_string($legacy) && trim($legacy) !== '',
@@ -81,7 +92,7 @@ final readonly class PreparedReleaseStore
             return [new GitHubReleaseWorkflow(trim($legacy))];
         }
 
-        $entries = $release['workflows'];
+        $entries = $release['workflows'] ?? null;
         throw_unless(
             is_array($entries) && array_is_list($entries) && $entries !== [],
             RuntimeException::class,
@@ -90,20 +101,26 @@ final readonly class PreparedReleaseStore
 
         $workflows = [];
         $ids = [];
+        $selectors = [];
 
         foreach ($entries as $entry) {
+            $id = is_array($entry) ? ($entry['id'] ?? null) : null;
             throw_unless(
                 is_array($entry)
                     && is_string($entry['selector'] ?? null)
                     && trim($entry['selector']) !== ''
-                    && is_int($entry['id'] ?? null)
-                    && $entry['id'] > 0
-                    && ! isset($ids[$entry['id']]),
+                    && ! isset($selectors[$entry['selector']])
+                    && (is_int($id) && $id > 0 && ! isset($ids[$id])
+                        || ($release['stage'] ?? null) === 'intent' && array_key_exists('id', $entry) && $id === null),
                 RuntimeException::class,
                 'The local prepared release record has invalid workflows.',
             );
-            $ids[$entry['id']] = true;
-            $workflows[] = new GitHubReleaseWorkflow($entry['selector'], $entry['id']);
+            $selectors[$entry['selector']] = true;
+            if ($id !== null) {
+                $ids[$id] = true;
+            }
+
+            $workflows[] = new GitHubReleaseWorkflow($entry['selector'], $id);
         }
 
         return $workflows;

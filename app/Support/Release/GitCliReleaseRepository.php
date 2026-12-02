@@ -77,7 +77,7 @@ final class GitCliReleaseRepository implements ReleaseGitRepository
         return strtolower($matches[1].'/'.$matches[2].'/'.preg_replace('/\.git\z/', '', $matches[3]));
     }
 
-    public function pushReleaseCommit(string $projectRoot, PreparedRelease $release): void
+    public function pushReleaseCommit(string $projectRoot, ReleaseCommit $release): void
     {
         $this->pushReleaseReference($projectRoot, $release, "refs/heads/{$release->branch}");
     }
@@ -93,7 +93,7 @@ final class GitCliReleaseRepository implements ReleaseGitRepository
         $this->run(['git', 'clean', '-fd'], $projectRoot);
     }
 
-    private function pushReleaseReference(string $projectRoot, PreparedRelease $release, string $reference): void
+    private function pushReleaseReference(string $projectRoot, ReleaseCommit $release, string $reference): void
     {
         throw_unless(
             $this->githubOrigin($projectRoot) === $release->repository,

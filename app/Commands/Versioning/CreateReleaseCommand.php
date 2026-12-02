@@ -27,6 +27,7 @@ use App\Support\Release\PreparedReleaseStore;
 use App\Support\Release\ReadmeHeadWriter;
 use App\Support\Release\ReleaseAiCheckpoint;
 use App\Support\Release\ReleaseChangeSet;
+use App\Support\Release\ReleaseCommit;
 use App\Support\Release\ReleaseDiffReviewer;
 use App\Support\Release\ReleaseGitRepository;
 use App\Support\Release\ReleaseTitleReviewer;
@@ -52,7 +53,7 @@ use function Illuminate\Filesystem\join_paths;
 use function Laravel\Prompts\confirm;
 use function Laravel\Prompts\spin;
 
-#[Signature('release:create {--resume : Retry publication for the prepared release commit}')]
+#[Signature('release:create {--resume : Continue a pending release at the current commit}')]
 #[Description('Create a new GitHub release for the project')]
 final class CreateReleaseCommand extends Command implements SignalableCommandInterface
 {
@@ -117,25 +118,30 @@ final class CreateReleaseCommand extends Command implements SignalableCommandInt
             $configuration->refresh();
             $workflowSelectors = GitHubReleaseWorkflow::configuredSelectors($configuration->get('release.workflow'));
             $branch = "{$major}.x";
-            $prepared = $preparedReleases->read($projectRoot);
+            $pending = $preparedReleases->read($projectRoot);
 
-            if ($prepared !== null && $prepared->commit !== $git->head($projectRoot)) {
-                $prepared = null;
+            if ($pending !== null && $pending->commit !== $git->head($projectRoot)) {
+                $pending = null;
             }
 
-            if ($this->option('resume') || $prepared !== null) {
+            $prepared = $pending instanceof PreparedRelease ? $pending : null;
+            $intent = $prepared === null ? $pending : null;
+
+            if ($this->option('resume') || $pending !== null) {
                 throw_unless(
-                    $prepared !== null
+                    $pending !== null
                         && $workflowSelectors !== []
-                        && $prepared->branch === $branch
-                        && $prepared->version === $versionableClass->version,
+                        && $pending->branch === $branch
+                        && ($prepared === null || $prepared->version === $versionableClass->version),
                     RuntimeException::class,
                     'No prepared release matches HEAD and the current release configuration.',
                 );
             }
 
             if ($prepared === null && ! $this->input->isInteractive()) {
-                $this->components->error('The release:create command requires interactive input to select the next GitHub release version and review the release.');
+                $this->components->error($intent === null
+                    ? 'The release:create command requires interactive input to select the next GitHub release version and review the release.'
+                    : 'Resuming a release from the work commit requires interactive input. Run release:create --resume in an interactive terminal.');
 
                 return self::FAILURE;
             }
@@ -146,7 +152,7 @@ final class CreateReleaseCommand extends Command implements SignalableCommandInt
                 : $releaseGate->resolveWorkflows($projectRoot, $repository, $workflowSelectors);
 
             throw_if(
-                $prepared !== null && ($prepared->repository !== $repository || ! $prepared->requiresWorkflows($workflows)),
+                $pending !== null && ($pending->repository !== $repository || ! $pending->requiresWorkflows($workflows)),
                 RuntimeException::class,
                 'No prepared release matches HEAD and the current release configuration.',
             );
@@ -189,8 +195,40 @@ final class CreateReleaseCommand extends Command implements SignalableCommandInt
             return $this->offerDeployment($projectRoot, $prepared->version);
         }
 
+        if ($intent !== null && $workflows !== []) {
+            if (! $this->option('resume') && ! confirm("Resume the release from work commit {$intent->commit}?", default: false)) {
+                $this->components->info('The pending release remains available.');
+
+                return self::SUCCESS;
+            }
+
+            try {
+                if ($intent->workflows != $workflows) {
+                    $intent = new ReleaseCommit($intent->repository, $workflows, $intent->branch, $intent->commit);
+                    $preparedReleases->write($projectRoot, $intent);
+                }
+
+                spin(
+                    fn () => $git->pushReleaseCommit($projectRoot, $intent),
+                    'Pushing the work commit to origin...',
+                );
+                $this->components->twoColumnDetail('Work commit', $intent->commit);
+                $this->waitForWorkflows($projectRoot, $intent, $releaseGate);
+            } catch (Throwable $exception) {
+                $this->components->error('Unable to validate the work commit: '.$exception->getMessage());
+                $this->components->warn('The work commit was kept. Resume from Versioning › GitHub releases or run release:create --resume after all required workflows pass.');
+
+                return self::FAILURE;
+            }
+        }
+
         try {
             $baseline = $git->head($projectRoot);
+            throw_if(
+                $intent !== null && ($baseline !== $intent->commit || $releaseBranch->major($projectRoot) !== $major || ! $workingTree->isClean($projectRoot)),
+                RuntimeException::class,
+                'HEAD, the branch, or the working tree changed while waiting for the work commit checks.',
+            );
             $releaseRollback->arm($git, $projectRoot, $baseline);
         } catch (RuntimeException $exception) {
             $this->components->error('Unable to capture the release rollback point: '.$exception->getMessage());
@@ -479,7 +517,26 @@ final class CreateReleaseCommand extends Command implements SignalableCommandInt
             'Pushing the prepared release commit to origin...',
         );
         $this->components->twoColumnDetail('Release commit', $release->commit);
+        $this->waitForWorkflows($projectRoot, $release, $gate);
 
+        $releaseUrl = spin(function () use ($projectRoot, $release, $git, $publisher): string {
+            $git->pushReleaseTag($projectRoot, $release);
+
+            return $publisher->publish(
+                $projectRoot,
+                $release->version,
+                $release->commit,
+                $release->title,
+                $release->body,
+                str_contains($release->version, '-'),
+                $release->repository,
+            );
+        }, 'Publishing the verified GitHub release...');
+        $this->components->twoColumnDetail('GitHub release', $releaseUrl);
+    }
+
+    private function waitForWorkflows(string $projectRoot, ReleaseCommit $release, GitHubReleaseGate $gate): void
+    {
         $this->components->info("Waiting for GitHub Actions on {$release->branch}.");
         $runUrls = [];
         $gate->waitForSuccess(
@@ -508,25 +565,11 @@ final class CreateReleaseCommand extends Command implements SignalableCommandInt
                 }
             },
         );
+        $commit = $release instanceof PreparedRelease ? 'release commit' : 'work commit';
         $summary = count($release->workflows) === 1
-            ? "The {$release->workflows[0]->selector} workflow passed for the release commit."
-            : 'All required workflows passed for the release commit.';
+            ? "The {$release->workflows[0]->selector} workflow passed for the {$commit}."
+            : "All required workflows passed for the {$commit}.";
         $this->components->success($summary);
-
-        $releaseUrl = spin(function () use ($projectRoot, $release, $git, $publisher): string {
-            $git->pushReleaseTag($projectRoot, $release);
-
-            return $publisher->publish(
-                $projectRoot,
-                $release->version,
-                $release->commit,
-                $release->title,
-                $release->body,
-                str_contains($release->version, '-'),
-                $release->repository,
-            );
-        }, 'Publishing the verified GitHub release...');
-        $this->components->twoColumnDetail('GitHub release', $releaseUrl);
     }
 
     private function finishRelease(

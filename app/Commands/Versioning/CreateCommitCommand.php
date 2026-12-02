@@ -5,12 +5,18 @@ namespace App\Commands\Versioning;
 use App\Support\Ai\AiConsoleProgress;
 use App\Support\Ai\CommitMessageGenerator;
 use App\Support\Ai\ConfiguredAiProvider;
+use App\Support\Configuration\MaintainerConfiguration;
 use App\Support\Git\CommitMessageMode;
 use App\Support\Git\CommitMessageReviewer;
 use App\Support\Git\CommitWorkflowPrompts;
 use App\Support\Git\GitCommitRepository;
 use App\Support\Git\GitFileSelector;
+use App\Support\Git\ReleaseBranch;
 use App\Support\ProjectPath;
+use App\Support\Release\GitHubReleaseWorkflow;
+use App\Support\Release\PreparedReleaseStore;
+use App\Support\Release\ReleaseCommit;
+use App\Support\Release\ReleaseGitRepository;
 use Illuminate\Console\Attributes\Description;
 use Illuminate\Console\Attributes\Signature;
 use LaravelZero\Framework\Commands\Command;
@@ -43,6 +49,10 @@ final class CreateCommitCommand extends Command
         ConfiguredAiProvider $configuredAiProvider,
         CommitMessageGenerator $messageGenerator,
         AiConsoleProgress $aiProgress,
+        MaintainerConfiguration $configuration,
+        ReleaseBranch $releaseBranch,
+        ReleaseGitRepository $releaseGit,
+        PreparedReleaseStore $preparedReleases,
     ): int {
         if (! $this->input->isInteractive()) {
             $this->components->error('The commit command requires interactive input to review changes, select files, and create a commit message.');
@@ -131,7 +141,30 @@ final class CreateCommitCommand extends Command
             return self::FAILURE;
         }
 
-        return $withRelease ? $this->call('release:create') : self::SUCCESS;
+        if (! $withRelease) {
+            return self::SUCCESS;
+        }
+
+        try {
+            $configuration->refresh();
+            $selectors = GitHubReleaseWorkflow::configuredSelectors($configuration->get('release.workflow'));
+
+            if ($selectors !== []) {
+                $major = $releaseBranch->major($projectRoot);
+                $preparedReleases->write($projectRoot, new ReleaseCommit(
+                    $releaseGit->githubOrigin($projectRoot),
+                    array_map(static fn (string $selector): GitHubReleaseWorkflow => new GitHubReleaseWorkflow($selector), $selectors),
+                    "{$major}.x",
+                    $releaseGit->head($projectRoot),
+                ));
+            }
+        } catch (Throwable $exception) {
+            $this->components->error('The work commit was kept. Unable to start the release: '.$exception->getMessage());
+
+            return self::FAILURE;
+        }
+
+        return $this->call('release:create', $selectors === [] ? [] : ['--resume' => true]);
     }
 
     private function commitMessage(
