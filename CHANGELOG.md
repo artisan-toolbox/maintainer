@@ -1,5 +1,14 @@
 # Changelog
 
+## [1.14.7] - 2026-12-02
+
+### Fixes
+
+- **Require work-commit CI before preparing a release** (`40b5dea`)
+  When `release.workflow` is configured, `commit --release` and the interactive **Commit and release** action save a pending release, push the work commit to `origin/<major>.x`, and wait for the required GitHub Actions workflows on that exact commit before prompting for a version. The prepared release commit must then pass its own workflow checks before Maintainer tags or publishes it. If the first wait fails, the work commit is preserved without a version bump, tag, or GitHub release. Release preparation also stops if HEAD, the branch, or the working tree's clean state changes during that wait. Without configured workflows, the combined action still invokes `release:create` directly.
+
+If either wait fails, resume from **Versioning › GitHub releases** or run `php vendor/bin/maintainer release:create --resume` at the saved commit. Resuming from a work commit requires interactive version selection and review; resuming publication from a prepared release commit does not. The maintainer development skill documents both CI stages and how to resume.
+
 ## [1.14.6] - 2026-12-01
 
 ### Features
