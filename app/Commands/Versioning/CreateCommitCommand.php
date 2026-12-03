@@ -149,22 +149,26 @@ final class CreateCommitCommand extends Command
             $configuration->refresh();
             $selectors = GitHubReleaseWorkflow::configuredSelectors($configuration->get('release.workflow'));
 
-            if ($selectors !== []) {
-                $major = $releaseBranch->major($projectRoot);
-                $preparedReleases->write($projectRoot, new ReleaseCommit(
-                    $releaseGit->githubOrigin($projectRoot),
-                    array_map(static fn (string $selector): GitHubReleaseWorkflow => new GitHubReleaseWorkflow($selector), $selectors),
-                    "{$major}.x",
-                    $releaseGit->head($projectRoot),
-                ));
+            if ($selectors === []) {
+                $this->components->error('The work commit was kept locally. Configure release.workflow with the required GitHub Actions workflows before creating a release.');
+
+                return self::FAILURE;
             }
+
+            $major = $releaseBranch->major($projectRoot);
+            $preparedReleases->write($projectRoot, new ReleaseCommit(
+                $releaseGit->githubOrigin($projectRoot),
+                array_map(static fn (string $selector): GitHubReleaseWorkflow => new GitHubReleaseWorkflow($selector), $selectors),
+                "{$major}.x",
+                $releaseGit->head($projectRoot),
+            ));
         } catch (Throwable $exception) {
             $this->components->error('The work commit was kept. Unable to start the release: '.$exception->getMessage());
 
             return self::FAILURE;
         }
 
-        return $this->call('release:create', $selectors === [] ? [] : ['--resume' => true]);
+        return $this->call('release:create', ['--resume' => true]);
     }
 
     private function commitMessage(

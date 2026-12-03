@@ -135,28 +135,10 @@ final readonly class GitHubReleaseGate
         ?Closure $onProgress,
     ): void {
         $workflow = $watch->workflow;
-        $selector = $workflow->id === null ? $workflow->selector : (string) $workflow->id;
-        $command = [
-            'gh', 'run', 'list', '--repo', $release->repository,
-            '--workflow', $selector, '--event', 'push',
-            '--branch', $release->branch, '--commit', $release->commit,
-            '--limit', '1', '--json', 'headSha,headBranch,event,status,conclusion,url,databaseId,attempt,workflowDatabaseId',
-        ];
-        $process = $this->process($command, $projectRoot);
-        try {
-            $process->setTimeout(min(30, max(1, ($deadline - $this->now()) / self::NANOS_PER_SECOND)));
-            $process->run();
-        } catch (ProcessException $exception) {
-            throw new RuntimeException("Could not read workflow {$workflow->selector}: ".$exception->getMessage(), previous: $exception);
+        $run = $this->findRun($projectRoot, $release, $workflow, $deadline, recent: false);
+        if ($run === null && $workflow->id !== null) {
+            $run = $this->findRun($projectRoot, $release, $workflow, $deadline, recent: true);
         }
-
-        if (! $process->isSuccessful()) {
-            $message = trim($process->getErrorOutput()) ?: 'GitHub CLI could not list the required workflow runs.';
-
-            throw new RuntimeException("Could not read workflow {$workflow->selector}: {$message}");
-        }
-
-        $run = $this->runForRelease($process->getOutput(), $release, $workflow);
         $watch->url = $run['url'] ?? null;
 
         if ($onProgress !== null) {
@@ -230,40 +212,70 @@ final readonly class GitHubReleaseGate
     }
 
     /** @return array{status: string, conclusion: string, url: string, id: int|null, attempt: int|null}|null */
-    private function runForRelease(string $output, ReleaseCommit $release, GitHubReleaseWorkflow $workflow): ?array
+    private function findRun(string $projectRoot, ReleaseCommit $release, GitHubReleaseWorkflow $workflow, int|float $deadline, bool $recent): ?array
     {
+        $selector = $workflow->id === null ? $workflow->selector : (string) $workflow->id;
+        $filters = $recent
+            ? ['--limit', '20']
+            : ['--event', 'push', '--branch', $release->branch, '--commit', $release->commit, '--limit', '1'];
+        $command = [
+            'gh', 'run', 'list', '--repo', $release->repository, '--workflow', $selector,
+            ...$filters, '--json', 'headSha,headBranch,event,status,conclusion,url,databaseId,attempt,workflowDatabaseId',
+        ];
+        $process = $this->process($command, $projectRoot);
+        try {
+            $process->setTimeout(min(30, max(1, ($deadline - $this->now()) / self::NANOS_PER_SECOND)));
+            $process->run();
+        } catch (ProcessException $exception) {
+            throw new RuntimeException("Could not read workflow {$workflow->selector}: ".$exception->getMessage(), previous: $exception);
+        }
+
+        if (! $process->isSuccessful()) {
+            $message = trim($process->getErrorOutput()) ?: 'GitHub CLI could not list the required workflow runs.';
+
+            throw new RuntimeException("Could not read workflow {$workflow->selector}: {$message}");
+        }
+
+        $output = $process->getOutput();
         try {
             $runs = json_decode($output, true, flags: JSON_THROW_ON_ERROR);
         } catch (JsonException $exception) {
             throw new RuntimeException('GitHub CLI returned invalid workflow run data.', previous: $exception);
         }
 
-        if ($runs === []) {
-            return null;
+        $invalid = "GitHub CLI did not return a push workflow run for the prepared release commit and workflow {$workflow->selector}.";
+        throw_unless(str_starts_with(ltrim($output), '[') && is_array($runs) && array_is_list($runs)
+            && ($recent || count($runs) <= 1), RuntimeException::class, $invalid);
+
+        foreach ($runs as $run) {
+            throw_unless(
+                is_array($run)
+                    && is_string($run['headSha'] ?? null)
+                    && is_string($run['headBranch'] ?? null)
+                    && is_string($run['event'] ?? null)
+                    && ($workflow->id === null || is_int($run['workflowDatabaseId'] ?? null))
+                    && is_string($run['status'] ?? null)
+                    && is_string($run['conclusion'] ?? null)
+                    && is_string($run['url'] ?? null),
+                RuntimeException::class, $invalid,
+            );
+            if ($run['headSha'] !== $release->commit || $run['headBranch'] !== $release->branch || $run['event'] !== 'push'
+                || ($workflow->id !== null && $run['workflowDatabaseId'] !== $workflow->id)) {
+                throw_unless($recent, RuntimeException::class, $invalid);
+
+                continue;
+            }
+
+            return [
+                'status' => $run['status'],
+                'conclusion' => $run['conclusion'],
+                'url' => $run['url'],
+                'id' => $this->positiveInteger($run['databaseId'] ?? null),
+                'attempt' => $this->positiveInteger($run['attempt'] ?? null),
+            ];
         }
 
-        $run = is_array($runs) && array_is_list($runs) && count($runs) === 1 ? $runs[0] : null;
-
-        throw_unless(
-            is_array($run)
-                && ($run['headSha'] ?? null) === $release->commit
-                && ($run['headBranch'] ?? null) === $release->branch
-                && ($run['event'] ?? null) === 'push'
-                && ($workflow->id === null || ($run['workflowDatabaseId'] ?? null) === $workflow->id)
-                && is_string($run['status'] ?? null)
-                && is_string($run['conclusion'] ?? null)
-                && is_string($run['url'] ?? null),
-            RuntimeException::class,
-            "GitHub CLI did not return a push workflow run for the prepared release commit and workflow {$workflow->selector}.",
-        );
-
-        return [
-            'status' => $run['status'],
-            'conclusion' => $run['conclusion'],
-            'url' => $run['url'],
-            'id' => $this->positiveInteger($run['databaseId'] ?? null),
-            'attempt' => $this->positiveInteger($run['attempt'] ?? null),
-        ];
+        return null;
     }
 
     /** @return list<array{id: positive-int, name: string, path: string, state: string}> */

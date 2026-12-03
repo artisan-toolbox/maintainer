@@ -1,5 +1,10 @@
 # Changelog
 
+## [Unreleased]
+
+- Require `release.workflow` for **Commit and release**, including `commit --release` and the interactive quality workflow. If the project has no required workflows configured, Maintainer keeps the local work commit and stops before preparing a release.
+- Check recent runs from the required workflow when GitHub's filtered listing is empty. A matching push run must still pass for the exact commit and branch.
+
 ## [1.14.7] - 2026-12-02
 
 ### Fixes

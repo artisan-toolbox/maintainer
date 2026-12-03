@@ -29,14 +29,21 @@ it('rejects non-interactive commit creation', function () {
         ->assertFailed();
 });
 
-it('runs the chosen action after creating a standalone commit', function (string $entryPoint, string $action, int $releaseExitCode) {
+it('runs the chosen action after creating a standalone commit', function (string $entryPoint, string $action, int $releaseExitCode, bool $workflowConfigured = true) {
     SelectPrompt::fallbackWhen(true);
 
-    withinTemporaryProject(function (string $directory, Filesystem $files) use ($entryPoint, $action, $releaseExitCode): void {
+    withinTemporaryProject(function (string $directory, Filesystem $files) use ($entryPoint, $action, $releaseExitCode, $workflowConfigured): void {
         $files->put($directory.'/example.txt', "original\n");
+
+        if ($action === 'release' && $workflowConfigured) {
+            putPhpConfiguration($files, $directory.'/config/dev_maintainer.php', [
+                'release' => ['workflow' => 'tests.yml'],
+            ]);
+        }
 
         foreach ([
             ['init', '--initial-branch=1.x'],
+            ['remote', 'add', 'origin', 'https://github.com/example/project.git'],
             ['config', 'user.name', 'Maintainer Tests'],
             ['config', 'user.email', 'maintainer@example.com'],
             ['add', '.'],
@@ -59,7 +66,7 @@ it('runs the chosen action after creating a standalone commit', function (string
         ));
         app()->instance(CommitMessageReviewer::class, new CommitMessageReviewer(static fn (): string => 'fix: update fixture'));
         app()->instance(GitFileSelector::class, new GitFileSelector(static fn (MultiSearchPrompt $prompt): array => array_keys($prompt->values)));
-        Artisan::registerCommand(new Command('release:create')->setCode(function () use ($directory, &$releaseStarted, $releaseExitCode): int {
+        Artisan::registerCommand(new Command('release:create')->addOption('resume')->setCode(function () use ($directory, &$releaseStarted, $releaseExitCode): int {
             $releaseStarted = true;
             expect(new Process(['git', 'show', 'HEAD:example.txt'], $directory)->mustRun()->getOutput())->toBe("updated\n");
 
@@ -81,14 +88,19 @@ it('runs the chosen action after creating a standalone commit', function (string
             ]);
         }
 
+        if (! $workflowConfigured) {
+            $command->expectsOutputToContain('Configure release.workflow');
+        }
+
         $command->assertExitCode($releaseExitCode)->run();
 
         expect(new Process(['git', 'show', 'HEAD:example.txt'], $directory)->mustRun()->getOutput())->toBe("updated\n")
             ->and($pushOffered)->toBe($action === 'commit')
-            ->and($releaseStarted)->toBe($action === 'release');
+            ->and($releaseStarted)->toBe($action === 'release' && $workflowConfigured);
     });
 })->with([
     'standalone commit' => ['cli', 'commit', 0],
+    'missing workflow keeps the commit' => ['--release', 'release', 1, false],
     'standalone commit and release' => ['cli', 'release', 0],
     'release failure from the menu' => ['menu', 'release', 8],
     'explicit release' => ['--release', 'release', 0],

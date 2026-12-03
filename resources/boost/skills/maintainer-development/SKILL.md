@@ -55,13 +55,15 @@ For parallel Pest runs, set `quality.pest.parallel` to `true`. In Maintainer 1.1
 
 After a successful interactive check with Git changes, confirm the commit suggestion. Choose **Commit**, the default, or **Commit and release**. The second choice starts the existing release workflow after the work commit succeeds. Use `php vendor/bin/maintainer commit --release` to enter that sequence directly and select all pending changes required for a clean release worktree.
 
-The unreleased CLI preview offers the same choice for `php vendor/bin/maintainer commit` and **Versioning › New Git commit** before you select files. Use `commit --release` or `commit --no-release` to select the action at invocation. To check support for this prompt, look for `--no-release` in `php vendor/bin/maintainer commit --help`.
+Maintainer 1.14.6 and later offers the same choice for `php vendor/bin/maintainer commit` and **Versioning › New Git commit** before you select files. Use `commit --release` or `commit --no-release` to select the action at invocation. To check support for this prompt, look for `--no-release` in `php vendor/bin/maintainer commit --help`.
 
 ## Require CI before publishing
 
 The published `config/maintainer.php` sets `release.workflow` to `null`. To require CI before publication, use a workflow filename such as `tests.yml`. In Maintainer 1.14.0 and later, use `['tests.yml', 'coverage.yml']` to require two separate workflows. Every required workflow must run on pushes to the release branch and pass on the exact commit Maintainer will tag. If coverage is a job inside `tests.yml`, use the single filename and make the workflow require a successful result from that job.
 
-The unreleased CLI preview reloads `release.workflow` when the release starts. When you choose **Commit and release** with a required workflow configured, Maintainer first pushes the work commit and waits for its checks. After they pass, choose the next version and review the release as usual. Maintainer waits for the required workflows again on the prepared release commit before it creates the tag.
+In Maintainer 1.14.7 and later, **Commit and release** first pushes the work commit and waits for the configured workflows. After they pass, choose the next version and review the release. Maintainer waits again on the prepared release commit before it creates the tag.
+
+The Maintainer source preview requires at least one configured workflow for **Commit and release**. If `release.workflow` is null or missing, Maintainer keeps the local work commit and stops before preparing a release. Configure the required workflows before starting the release.
 
 Maintainer reports the workflow state and run link while waiting. If waiting or publishing fails, stay on the saved commit and reopen **Versioning › GitHub releases**. Confirm the prompt to continue from the displayed commit or version. For direct invocation, use `php vendor/bin/maintainer release:create --resume`. Resuming from the work commit requires an interactive terminal for version selection and review.
 

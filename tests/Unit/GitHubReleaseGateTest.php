@@ -58,6 +58,43 @@ it('waits for the latest push run for the prepared commit and configured workflo
     ], '/project']);
 });
 
+it('selects the latest exact push from recent runs when GitHub returns an empty filtered list', function (string $status, string $conclusion, ?string $failure): void {
+    $release = preparedGitHubReleaseForGate();
+    $success = [
+        'headSha' => $release->commit, 'headBranch' => $release->branch, 'event' => 'push',
+        'workflowDatabaseId' => 42, 'status' => 'completed', 'conclusion' => 'success',
+        'url' => 'https://github.com/example/project/actions/runs/1',
+    ];
+    $gate = new GitHubReleaseGate(function (array $command) use ($success, $status, $conclusion, $release): Process {
+        if (in_array('--commit', $command, true)) {
+            return processReturningGitHubRun('[]');
+        }
+        expect($command)->toBe([
+            'gh', 'run', 'list', '--repo', $release->repository, '--workflow', '42', '--limit', '20',
+            '--json', 'headSha,headBranch,event,status,conclusion,url,databaseId,attempt,workflowDatabaseId',
+        ]);
+
+        return processReturningGitHubRun(json_encode([
+            ['headSha' => str_repeat('b', 40)] + $success,
+            ['headBranch' => 'main'] + $success,
+            ['event' => 'pull_request'] + $success,
+            ['workflowDatabaseId' => 43] + $success,
+            ['status' => $status, 'conclusion' => $conclusion] + $success,
+            $success,
+        ], flags: JSON_THROW_ON_ERROR));
+    });
+
+    if ($failure !== null) {
+        expect(fn () => $gate->waitForSuccess('/project', $release, timeoutSeconds: 0))->toThrow(RuntimeException::class, $failure);
+    } else {
+        $gate->waitForSuccess('/project', $release, timeoutSeconds: 0);
+    }
+})->with([
+    ['completed', 'success', null],
+    ['completed', 'failure', 'concluded failure'],
+    ['queued', '', 'run still pending'],
+]);
+
 it('reports workflow transitions, active steps, and a heartbeat while waiting', function (): void {
     $release = preparedGitHubReleaseForGate();
     $url = 'https://github.com/example/project/actions/runs/1';
@@ -71,6 +108,7 @@ it('reports workflow transitions, active steps, and a heartbeat while waiting', 
         'attempt' => 2,
     ];
     $runs = [
+        [0, []],
         [0, []],
         [5, [$run + ['status' => 'queued', 'conclusion' => '']]],
         [10, [$run + ['status' => 'in_progress', 'conclusion' => '']]],

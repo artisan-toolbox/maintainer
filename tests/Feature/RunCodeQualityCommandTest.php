@@ -184,11 +184,11 @@ it('offers to run configured checks after an interactive fix', function () {
     });
 });
 
-it('runs the available commit action after an interactive quality workflow', function (string $choice, int $releaseExitCode, ?bool $runChecksAfterFix = null) {
+it('runs the available commit action after an interactive quality workflow', function (string $choice, int $releaseExitCode, ?bool $runChecksAfterFix = null, bool $workflowConfigured = true) {
     ConfirmPrompt::fallbackWhen(true);
     SelectPrompt::fallbackWhen(true);
 
-    withinTemporaryProject(function (string $directory, Filesystem $files) use ($choice, $releaseExitCode, $runChecksAfterFix): void {
+    withinTemporaryProject(function (string $directory, Filesystem $files) use ($choice, $releaseExitCode, $runChecksAfterFix, $workflowConfigured): void {
         installFakeComposerQualityBinary($directory, $files, 'pest');
         $files->put($directory.'/phpunit.xml', "<phpunit/>\n");
         $files->put($directory.'/.gitignore', "/vendor/\n/quality.log\n");
@@ -199,8 +199,15 @@ it('runs the available commit action after an interactive quality workflow', fun
             $files->put($directory.'/pint.json', "{}\n");
         }
 
+        if ($choice === 'release' && $workflowConfigured) {
+            putPhpConfiguration($files, $directory.'/config/dev_maintainer.php', [
+                'release' => ['workflow' => 'tests.yml'],
+            ]);
+        }
+
         foreach ([
             ['init', '--initial-branch=1.x'],
+            ['remote', 'add', 'origin', 'https://github.com/example/project.git'],
             ['config', 'user.name', 'Maintainer Tests'],
             ['config', 'user.email', 'maintainer@example.com'],
             ['add', '.'],
@@ -223,7 +230,7 @@ it('runs the available commit action after an interactive quality workflow', fun
         ));
         app()->instance(CommitMessageReviewer::class, new CommitMessageReviewer(static fn (): string => 'fix: update fixture'));
         app()->instance(GitFileSelector::class, new GitFileSelector(static fn (MultiSearchPrompt $prompt): array => array_keys($prompt->values)));
-        Artisan::registerCommand(new Command('release:create')->setCode(function () use ($directory, &$releaseStarted, $releaseExitCode): int {
+        Artisan::registerCommand(new Command('release:create')->addOption('resume')->setCode(function () use ($directory, &$releaseStarted, $releaseExitCode): int {
             $releaseStarted = true;
             expect(new Process(['git', 'show', 'HEAD:example.txt'], $directory)->mustRun()->getOutput())->toBe("updated\n");
 
@@ -243,14 +250,19 @@ it('runs the available commit action after an interactive quality workflow', fun
             ]);
         }
 
+        if (! $workflowConfigured) {
+            $quality->expectsOutputToContain('Configure release.workflow');
+        }
+
         $quality->assertExitCode($releaseExitCode)->run();
 
-        expect($releaseStarted)->toBe($choice === 'release')
+        expect($releaseStarted)->toBe($choice === 'release' && $workflowConfigured)
             ->and($pushOffered)->toBe($choice === 'commit')
             ->and(new Process(['git', 'show', 'HEAD:example.txt'], $directory)->mustRun()->getOutput())->toBe("updated\n");
     });
 })->with([
     'commit' => ['commit', 0],
+    'missing workflow stops after local checks' => ['release', 1, true, false],
     'commit and release' => ['release', 0],
     'commit and release after a fix and check' => ['release', 0, true],
     'commit after declining the check' => ['commit', 0, false],
