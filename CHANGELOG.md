@@ -1,9 +1,13 @@
 # Changelog
 
-## [Unreleased]
+## [1.14.8] - 2026-12-03
 
-- Require `release.workflow` for **Commit and release**, including `commit --release` and the interactive quality workflow. If the project has no required workflows configured, Maintainer keeps the local work commit and stops before preparing a release.
-- Check recent runs from the required workflow when GitHub's filtered listing is empty. A matching push run must still pass for the exact commit and branch.
+### Fixes
+
+- **Require CI for Commit and release and recover missing workflow runs** (`49edf91`)
+  Both `commit --release` and **Commit and release** in the interactive quality workflow now require `release.workflow`. If no required workflow is configured, Maintainer keeps the work commit local and stops before preparing a release.
+
+  If the filtered GitHub Actions listing is empty and the workflow ID is known, Maintainer checks the 20 most recent runs for that workflow. The most recent `push` run for the exact commit and branch must pass before the release can proceed.
 
 ## [1.14.7] - 2026-12-02
 
