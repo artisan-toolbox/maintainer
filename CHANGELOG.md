@@ -1,5 +1,18 @@
 # Changelog
 
+## [1.15.0] - 2026-12-15
+
+### Fixes
+
+- **Push work and release commits together and make releases resumable** (`1160687`)
+  The Commit and release menu action and `commit --release` now keep the work commit local through version selection, release review, and the offer to run configured local checks. The work and release changes remain in separate commits, but a single branch push sends both. A missing `release.workflow` setting no longer blocks the combined action. When workflows are configured, they must pass on the exact release commit before its tag is pushed and the GitHub release is published. The new `release.workflow_timeout_seconds` setting defaults to 900 seconds and must be a positive integer, even when no workflows are configured. Standalone commits still offer an optional push and report push failures separately.
+
+Every release, including one without required workflows, saves a local record of the prepared commit, version, repository, title, and notes before the branch push. After a branch-push, workflow-wait, tag-push, or publication failure, use `release:create --resume` or Versioning › GitHub releases to continue without creating another release commit. If preparation itself fails, rerun `release:create`. Successful publication clears the local record, runs the after-versioning callback, and offers deployment.
+
+Branch and tag operations target explicit refs and verify that the configured origin has not changed. Branch pushes do not force updates or follow local tags. Required workflows need the origin fetch and push URLs to identify the same GitHub repository, though equivalent SSH and HTTPS URLs are accepted. Without workflow selectors, GitHub CLI resolves the release repository: if it differs from origin, the branch still goes to origin, while the tag and release go to the resolved repository. Custom integrations must update `GitCliReleaseRepository::push()` callers to pass the commit and branch explicitly and implement `repository()` and `pushTag()` on `GitHubReleasePublisher` implementations.
+
+The first main menu is now usable while a new framed banner animates on supported interactive terminals. Later screens stay static, and narrow terminals or versions that do not fit use a one-line name and version. Scripts that match the old banner text may need updating. The development guide documents the new release sequence and recovery commands. Tests cover exact-SHA tagging and publication, retry behavior, origin verification, workflow timeout validation, npm lockfile version synchronization, and the timeout default in the distributed PHAR.
+
 ## [1.14.9] - Unreleased
 
 ### Features
