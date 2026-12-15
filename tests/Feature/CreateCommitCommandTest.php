@@ -88,19 +88,15 @@ it('runs the chosen action after creating a standalone commit', function (string
             ]);
         }
 
-        if (! $workflowConfigured) {
-            $command->expectsOutputToContain('Configure release.workflow');
-        }
-
         $command->assertExitCode($releaseExitCode)->run();
 
         expect(new Process(['git', 'show', 'HEAD:example.txt'], $directory)->mustRun()->getOutput())->toBe("updated\n")
             ->and($pushOffered)->toBe($action === 'commit')
-            ->and($releaseStarted)->toBe($action === 'release' && $workflowConfigured);
+            ->and($releaseStarted)->toBe($action === 'release');
     });
 })->with([
     'standalone commit' => ['cli', 'commit', 0],
-    'missing workflow keeps the commit' => ['--release', 'release', 1, false],
+    'explicit release without a workflow' => ['--release', 'release', 0, false],
     'standalone commit and release' => ['cli', 'release', 0],
     'release failure from the menu' => ['menu', 'release', 8],
     'explicit release' => ['--release', 'release', 0],

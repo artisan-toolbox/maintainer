@@ -2,10 +2,12 @@
 
 namespace App\Commands;
 
+use App\Support\AnimatedMenuPrompt;
 use App\Support\MaintainerBanner;
 use Illuminate\Console\Attributes\Description;
 use Illuminate\Console\Attributes\Signature;
 use Laravel\Prompts\Prompt;
+use Laravel\Prompts\SelectPrompt;
 use LaravelZero\Framework\Commands\Command;
 use LogicException;
 use Throwable;
@@ -81,15 +83,21 @@ final class MaintainerCommand extends Command
             return self::FAILURE;
         }
 
-        while (true) {
-            $this->renderScreen($banner, 'Main Menu');
+        $menu = [
+            'label' => 'What would you like to manage?',
+            'options' => self::SECTIONS,
+            'default' => 'quality',
+            'scroll' => count(self::SECTIONS),
+        ];
+        $firstVisit = true;
 
-            $section = select(
-                label: 'What would you like to manage?',
-                options: self::SECTIONS,
-                default: 'quality',
-                scroll: count(self::SECTIONS),
-            );
+        while (true) {
+            $frames = $this->renderScreen($banner, 'Main Menu', $firstVisit);
+            $firstVisit = false;
+
+            $section = $frames === []
+                ? select(...$menu)
+                : new AnimatedMenuPrompt($frames, ...$menu)->prompt();
 
             if ($section === 'exit') {
                 return self::SUCCESS;
@@ -139,28 +147,42 @@ final class MaintainerCommand extends Command
             : $this->call($workflow);
     }
 
-    private function renderScreen(MaintainerBanner $banner, string $breadcrumb): void
+    /**
+     * @return list<string> Remaining banner frames to play while the menu is active.
+     */
+    private function renderScreen(MaintainerBanner $banner, string $breadcrumb, bool $firstVisit = false): array
     {
-        $this->clearTerminalWhenSupported();
+        $cleared = $this->clearTerminalWhenSupported();
+        $terminal = Prompt::terminal();
+        $animate = $firstVisit && $cleared && $terminal->lines() >= 20
+            && defined('STDIN') && stream_isatty(STDIN)
+            && function_exists('stream_select') && function_exists('shell_exec')
+            && ! SelectPrompt::shouldFallback() && Prompt::theme() === 'default'
+            && getenv('NO_COLOR') === false && getenv('CI') === false;
 
-        note($banner->render(Prompt::terminal()->cols() - 1, $this->output->isDecorated()));
+        $frames = $banner->frames($terminal->cols() - 2, $this->output->isDecorated(), $animate);
+        note(array_shift($frames));
         note($breadcrumb, 'info');
+
+        return $frames;
     }
 
-    private function clearTerminalWhenSupported(): void
+    private function clearTerminalWhenSupported(): bool
     {
-        if (! stream_isatty(STDOUT) || ! $this->output->isDecorated() || getenv('TERM') === 'dumb') {
-            return;
+        if (! $this->output->isDecorated() || ! Prompt::terminal()->isOutputTty($this->output->getOutput()) || getenv('TERM') === 'dumb') {
+            return false;
         }
 
         if (PHP_OS_FAMILY === 'Windows' && ! sapi_windows_vt100_support(STDOUT)) {
-            return;
+            return false;
         }
 
         try {
             clear();
+
+            return true;
         } catch (Throwable) {
-            // Terminal clearing is an optional presentation enhancement.
+            return false;
         }
     }
 }

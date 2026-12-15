@@ -10,8 +10,6 @@ final class ReleaseWorktreeRollback
 
     private ?string $baseline = null;
 
-    private bool $pushed = false;
-
     private bool $attempted = false;
 
     public function arm(ReleaseGitRepository $git, string $projectRoot, string $baseline): void
@@ -19,23 +17,12 @@ final class ReleaseWorktreeRollback
         $this->git = $git;
         $this->projectRoot = $projectRoot;
         $this->baseline = $baseline;
-        $this->pushed = false;
         $this->attempted = false;
-    }
-
-    public function markPushed(): void
-    {
-        $this->pushed = true;
     }
 
     public function isArmed(): bool
     {
         return $this->git !== null && $this->projectRoot !== null && $this->baseline !== null;
-    }
-
-    public function wasPushed(): bool
-    {
-        return $this->pushed;
     }
 
     public function rollback(): bool
@@ -44,7 +31,7 @@ final class ReleaseWorktreeRollback
         $projectRoot = $this->projectRoot;
         $baseline = $this->baseline;
 
-        if ($git === null || $projectRoot === null || $baseline === null || $this->pushed || $this->attempted) {
+        if ($git === null || $projectRoot === null || $baseline === null || $this->attempted) {
             return false;
         }
 
@@ -59,7 +46,6 @@ final class ReleaseWorktreeRollback
         $this->git = null;
         $this->projectRoot = null;
         $this->baseline = null;
-        $this->pushed = false;
         $this->attempted = false;
     }
 }

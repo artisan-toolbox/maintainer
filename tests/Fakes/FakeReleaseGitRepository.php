@@ -2,11 +2,11 @@
 
 namespace Tests\Fakes;
 
+use App\Support\Release\GitCliReleaseRepository;
 use App\Support\Release\PreparedRelease;
 use App\Support\Release\ReleaseChangeSet;
 use App\Support\Release\ReleaseCommit;
 use App\Support\Release\ReleaseGitRepository;
-use Symfony\Component\Process\Process;
 
 final class FakeReleaseGitRepository implements ReleaseGitRepository
 {
@@ -16,13 +16,18 @@ final class FakeReleaseGitRepository implements ReleaseGitRepository
 
     public bool $pushed = false;
 
-    public bool $useRealHeadForWork = false;
+    /** @var list<string> */
+    public array $branchPushes = [];
+
+    public bool $useRealCommits = false;
 
     public ?ReleaseCommit $pushedWorkCommit = null;
 
     public ?PreparedRelease $pushedRelease = null;
 
     public ?PreparedRelease $taggedRelease = null;
+
+    public string $origin = 'github.com/example/project';
 
     public bool $rolledBack = false;
 
@@ -33,8 +38,8 @@ final class FakeReleaseGitRepository implements ReleaseGitRepository
 
     public function head(string $projectRoot): string
     {
-        if ($this->useRealHeadForWork && ! $this->committed) {
-            return trim(new Process(['git', 'rev-parse', 'HEAD'], $projectRoot)->mustRun()->getOutput());
+        if ($this->useRealCommits) {
+            return (new GitCliReleaseRepository)->head($projectRoot);
         }
 
         return $this->committed ? str_repeat('a', 40) : 'baseline-head';
@@ -47,6 +52,10 @@ final class FakeReleaseGitRepository implements ReleaseGitRepository
 
     public function changesSince(string $projectRoot, ?string $base): ReleaseChangeSet
     {
+        if ($this->useRealCommits) {
+            return (new GitCliReleaseRepository)->changesSince($projectRoot, $base);
+        }
+
         return new ReleaseChangeSet(
             'diff --git a/src/ProjectVersion.php b/src/ProjectVersion.php',
             'abc1234 Add the release workflow',
@@ -59,27 +68,43 @@ final class FakeReleaseGitRepository implements ReleaseGitRepository
         $contents = is_file($path) ? file_get_contents($path) : null;
         $this->changelogWhenStaged = is_string($contents) ? $contents : null;
         $this->staged = true;
+
+        if ($this->useRealCommits) {
+            (new GitCliReleaseRepository)->stageAll($projectRoot);
+        }
     }
 
     public function commit(string $projectRoot, string $version): string
     {
         $this->committed = true;
 
-        return "abc1234 chore(release): prepare {$version}";
-    }
+        if ($this->useRealCommits) {
+            return (new GitCliReleaseRepository)->commit($projectRoot, $version);
+        }
 
-    public function push(string $projectRoot): void
-    {
-        $this->pushed = true;
+        return "abc1234 chore(release): prepare {$version}";
     }
 
     public function githubOrigin(string $projectRoot): string
     {
-        return 'github.com/example/project';
+        return $this->origin;
+    }
+
+    public function push(string $projectRoot, string $commit, string $branch): void
+    {
+        $this->branchPushes[] = $commit;
+        $this->pushed = true;
+    }
+
+    public function originFingerprint(string $projectRoot): string
+    {
+        return hash('sha256', $this->origin);
     }
 
     public function pushReleaseCommit(string $projectRoot, ReleaseCommit $release): void
     {
+        $this->branchPushes[] = $release->commit;
+        $this->pushed = true;
         if ($release instanceof PreparedRelease) {
             $this->pushedRelease = $release;
         } else {
@@ -95,5 +120,9 @@ final class FakeReleaseGitRepository implements ReleaseGitRepository
     public function rollback(string $projectRoot, string $reference): void
     {
         $this->rolledBack = true;
+
+        if ($this->useRealCommits) {
+            (new GitCliReleaseRepository)->rollback($projectRoot, $reference);
+        }
     }
 }

@@ -19,11 +19,7 @@ final readonly class PackageJsonVersionWriter
 
     public function canUpdate(string $projectRoot): bool
     {
-        $path = join_paths($projectRoot, 'package.json');
-
-        return $this->files->isFile($path)
-            && ! is_link($path)
-            && $this->workingTree->isTracked($projectRoot, 'package.json');
+        return $this->isTrackedFile($projectRoot, 'package.json');
     }
 
     public function shouldSyncAutomatically(string $projectRoot): bool
@@ -33,21 +29,60 @@ final readonly class PackageJsonVersionWriter
         return ($manifest->maintainer->syncVersion ?? null) === true;
     }
 
-    public function write(string $projectRoot, string $version): void
+    /** @return list<string> The updated filenames relative to the project root. */
+    public function write(string $projectRoot, string $version): array
     {
-        $path = join_paths($projectRoot, 'package.json');
-        $contents = $this->files->get($path);
+        $filenames = ['package.json'];
+        if ($this->isTrackedFile($projectRoot, 'package-lock.json')) {
+            $filenames[] = 'package-lock.json';
+        }
 
+        $updates = [];
+        foreach ($filenames as $filename) {
+            $contents = $this->files->get(join_paths($projectRoot, $filename));
+            $updated = $this->versionUpdate($filename, $contents, $version);
+            if ($updated !== null) {
+                $updates[$filename] = $updated;
+            }
+        }
+
+        foreach ($updates as $filename => $contents) {
+            throw_if(
+                $this->files->put(join_paths($projectRoot, $filename), $contents) !== strlen($contents),
+                RuntimeException::class,
+                "Unable to write {$filename}.",
+            );
+        }
+
+        return array_keys($updates);
+    }
+
+    private function isTrackedFile(string $projectRoot, string $filename): bool
+    {
+        $path = join_paths($projectRoot, $filename);
+
+        return $this->files->isFile($path)
+            && ! is_link($path)
+            && $this->workingTree->isTracked($projectRoot, $filename);
+    }
+
+    private function versionUpdate(string $filename, string $contents, string $version): ?string
+    {
         try {
             $manifest = json_decode($contents, flags: JSON_THROW_ON_ERROR);
         } catch (JsonException $exception) {
-            throw new RuntimeException('Invalid package.json. '.$exception->getMessage(), previous: $exception);
+            throw new RuntimeException("Invalid {$filename}. ".$exception->getMessage(), previous: $exception);
         }
 
-        throw_unless($manifest instanceof stdClass, RuntimeException::class, 'package.json must contain a JSON object.');
+        throw_unless($manifest instanceof stdClass, RuntimeException::class, "{$filename} must contain a JSON object.");
 
-        if (($manifest->version ?? null) === $version) {
-            return;
+        $root = $filename === 'package-lock.json' ? $this->lockfileRoot($manifest) : null;
+        if (($manifest->version ?? null) === $version && ($root === null || ($root->version ?? null) === $version)) {
+            return null;
+        }
+
+        if ($root !== null) {
+            $root->version = $version;
         }
 
         if (property_exists($manifest, 'version')) {
@@ -67,6 +102,25 @@ final readonly class PackageJsonVersionWriter
             $updated = str_replace("\n", "\r\n", $updated);
         }
 
-        throw_if($this->files->put($path, $updated) !== strlen($updated), RuntimeException::class, 'Unable to write package.json.');
+        return $updated;
+    }
+
+    private function lockfileRoot(stdClass $lockfile): ?stdClass
+    {
+        if (! property_exists($lockfile, 'packages')) {
+            return null;
+        }
+
+        $packages = $lockfile->packages;
+        throw_unless($packages instanceof stdClass, RuntimeException::class, 'The packages field in package-lock.json must contain a JSON object.');
+
+        if (! property_exists($packages, '')) {
+            return null;
+        }
+
+        $root = $packages->{''};
+        throw_unless($root instanceof stdClass, RuntimeException::class, 'The root package entry in package-lock.json must contain a JSON object.');
+
+        return $root;
     }
 }

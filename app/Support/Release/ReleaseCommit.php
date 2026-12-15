@@ -4,7 +4,7 @@ namespace App\Support\Release;
 
 readonly class ReleaseCommit
 {
-    /** @param non-empty-list<GitHubReleaseWorkflow> $workflows */
+    /** @param list<GitHubReleaseWorkflow> $workflows */
     public function __construct(
         public string $repository,
         public array $workflows,

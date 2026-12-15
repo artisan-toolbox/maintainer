@@ -180,6 +180,28 @@ it('rejects completed workflows without a success conclusion', function (string 
         ->toThrow(RuntimeException::class, "concluded {$conclusion}");
 })->with(['failure', 'cancelled', 'skipped', 'neutral', 'stale']);
 
+it('does not start a fallback lookup once the configured deadline expires', function (): void {
+    $release = preparedGitHubReleaseForGate();
+    $now = 0;
+    $lookups = [];
+    $gate = new GitHubReleaseGate(
+        function (array $command) use (&$now, &$lookups): Process {
+            $lookups[] = $command;
+            $now = 1_000_000_000;
+
+            return processReturningGitHubRun('[]');
+        },
+        function () use (&$now): int {
+            return $now;
+        },
+    );
+
+    expect(fn () => $gate->waitForSuccess('/project', $release, timeoutSeconds: 1))
+        ->toThrow(RuntimeException::class, 'Timed out waiting for tests.yml (no matching push run was found)');
+    expect($lookups)->toHaveCount(1)
+        ->and($lookups[0])->toContain('--commit', $release->commit);
+});
+
 it('fails closed when the matching run is missing or still pending', function (?string $status): void {
     $release = preparedGitHubReleaseForGate();
     $output = json_encode($status === null ? [] : [[

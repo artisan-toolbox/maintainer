@@ -4,7 +4,7 @@ namespace App\Support\Release;
 
 final readonly class PreparedRelease extends ReleaseCommit
 {
-    /** @param non-empty-list<GitHubReleaseWorkflow> $workflows */
+    /** @param list<GitHubReleaseWorkflow> $workflows */
     public function __construct(
         string $repository,
         array $workflows,
@@ -14,11 +14,12 @@ final readonly class PreparedRelease extends ReleaseCommit
         public string $version,
         public string $title,
         public string $body,
+        public ?string $originFingerprint = null,
     ) {
         parent::__construct($repository, $workflows, $branch, $commit);
     }
 
-    /** @param non-empty-list<GitHubReleaseWorkflow> $workflows */
+    /** @param list<GitHubReleaseWorkflow> $workflows */
     public function withWorkflows(array $workflows): self
     {
         return new self(
@@ -30,6 +31,7 @@ final readonly class PreparedRelease extends ReleaseCommit
             $this->version,
             $this->title,
             $this->body,
+            $this->originFingerprint,
         );
     }
 }

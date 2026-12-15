@@ -66,7 +66,8 @@ it('publishes configuration from the distributed executable in a consuming packa
         expect($process->getOutput())->toContain('Configuration publishing completed.');
         $configuration = require $directory.'/config/maintainer.php';
         expect($configuration)->toHaveKey('release.workflow')
-            ->and($configuration['release']['workflow'])->toBeNull();
+            ->and($configuration['release']['workflow'])->toBeNull()
+            ->and($configuration['release']['workflow_timeout_seconds'])->toBe(900);
 
         $packageRoot = dirname(__DIR__, 2);
 

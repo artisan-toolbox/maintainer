@@ -14,7 +14,9 @@ interface ReleaseGitRepository
 
     public function commit(string $projectRoot, string $version): string;
 
-    public function push(string $projectRoot): void;
+    public function push(string $projectRoot, string $commit, string $branch): void;
+
+    public function originFingerprint(string $projectRoot): string;
 
     public function githubOrigin(string $projectRoot): string;
 

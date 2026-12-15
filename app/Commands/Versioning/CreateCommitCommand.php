@@ -5,18 +5,12 @@ namespace App\Commands\Versioning;
 use App\Support\Ai\AiConsoleProgress;
 use App\Support\Ai\CommitMessageGenerator;
 use App\Support\Ai\ConfiguredAiProvider;
-use App\Support\Configuration\MaintainerConfiguration;
 use App\Support\Git\CommitMessageMode;
 use App\Support\Git\CommitMessageReviewer;
 use App\Support\Git\CommitWorkflowPrompts;
 use App\Support\Git\GitCommitRepository;
 use App\Support\Git\GitFileSelector;
-use App\Support\Git\ReleaseBranch;
 use App\Support\ProjectPath;
-use App\Support\Release\GitHubReleaseWorkflow;
-use App\Support\Release\PreparedReleaseStore;
-use App\Support\Release\ReleaseCommit;
-use App\Support\Release\ReleaseGitRepository;
 use Illuminate\Console\Attributes\Description;
 use Illuminate\Console\Attributes\Signature;
 use LaravelZero\Framework\Commands\Command;
@@ -49,10 +43,6 @@ final class CreateCommitCommand extends Command
         ConfiguredAiProvider $configuredAiProvider,
         CommitMessageGenerator $messageGenerator,
         AiConsoleProgress $aiProgress,
-        MaintainerConfiguration $configuration,
-        ReleaseBranch $releaseBranch,
-        ReleaseGitRepository $releaseGit,
-        PreparedReleaseStore $preparedReleases,
     ): int {
         if (! $this->input->isInteractive()) {
             $this->components->error('The commit command requires interactive input to review changes, select files, and create a commit message.');
@@ -126,8 +116,20 @@ final class CreateCommitCommand extends Command
 
             $this->components->twoColumnDetail('Commit', $this->commitSummary($commitOutput));
             $this->components->success('Created the Git commit.');
+        } catch (Throwable $exception) {
+            $this->components->error("Unable to create the Git commit: {$exception->getMessage()}");
 
-            if (! $withRelease && $workflowPrompts->shouldPushCommit()) {
+            return self::FAILURE;
+        }
+
+        if ($withRelease) {
+            $this->components->info('Preparing the release before pushing the branch.');
+
+            return $this->call('release:create');
+        }
+
+        try {
+            if ($workflowPrompts->shouldPushCommit()) {
                 spin(
                     fn (): string => $repository->pushToOrigin($projectRoot),
                     'Pushing the commit to origin...',
@@ -136,39 +138,12 @@ final class CreateCommitCommand extends Command
                 $this->components->success('Pushed the commit to origin.');
             }
         } catch (Throwable $exception) {
-            $this->components->error("Unable to create the Git commit: {$exception->getMessage()}");
+            $this->components->error('The commit was created locally. Unable to push it to origin. '.$exception->getMessage());
 
             return self::FAILURE;
         }
 
-        if (! $withRelease) {
-            return self::SUCCESS;
-        }
-
-        try {
-            $configuration->refresh();
-            $selectors = GitHubReleaseWorkflow::configuredSelectors($configuration->get('release.workflow'));
-
-            if ($selectors === []) {
-                $this->components->error('The work commit was kept locally. Configure release.workflow with the required GitHub Actions workflows before creating a release.');
-
-                return self::FAILURE;
-            }
-
-            $major = $releaseBranch->major($projectRoot);
-            $preparedReleases->write($projectRoot, new ReleaseCommit(
-                $releaseGit->githubOrigin($projectRoot),
-                array_map(static fn (string $selector): GitHubReleaseWorkflow => new GitHubReleaseWorkflow($selector), $selectors),
-                "{$major}.x",
-                $releaseGit->head($projectRoot),
-            ));
-        } catch (Throwable $exception) {
-            $this->components->error('The work commit was kept. Unable to start the release: '.$exception->getMessage());
-
-            return self::FAILURE;
-        }
-
-        return $this->call('release:create', ['--resume' => true]);
+        return self::SUCCESS;
     }
 
     private function commitMessage(

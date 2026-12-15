@@ -27,7 +27,6 @@ use App\Support\Release\PreparedReleaseStore;
 use App\Support\Release\ReadmeHeadWriter;
 use App\Support\Release\ReleaseAiCheckpoint;
 use App\Support\Release\ReleaseChangeSet;
-use App\Support\Release\ReleaseCommit;
 use App\Support\Release\ReleaseDiffReviewer;
 use App\Support\Release\ReleaseGitRepository;
 use App\Support\Release\ReleaseTitleReviewer;
@@ -117,10 +116,17 @@ final class CreateReleaseCommand extends Command implements SignalableCommandInt
 
             $configuration->refresh();
             $workflowSelectors = GitHubReleaseWorkflow::configuredSelectors($configuration->get('release.workflow'));
+            $workflowTimeout = $configuration->get('release.workflow_timeout_seconds', GitHubReleaseGate::DEFAULT_TIMEOUT_SECONDS);
+            throw_unless(
+                is_int($workflowTimeout) && $workflowTimeout > 0,
+                RuntimeException::class,
+                'The release.workflow_timeout_seconds option must be a positive integer.',
+            );
             $branch = "{$major}.x";
+            $baseline = $git->head($projectRoot);
             $pending = $preparedReleases->read($projectRoot);
 
-            if ($pending !== null && $pending->commit !== $git->head($projectRoot)) {
+            if ($pending !== null && $pending->commit !== $baseline) {
                 $pending = null;
             }
 
@@ -130,7 +136,6 @@ final class CreateReleaseCommand extends Command implements SignalableCommandInt
             if ($this->option('resume') || $pending !== null) {
                 throw_unless(
                     $pending !== null
-                        && $workflowSelectors !== []
                         && $pending->branch === $branch
                         && ($prepared === null || $prepared->version === $versionableClass->version),
                     RuntimeException::class,
@@ -146,13 +151,35 @@ final class CreateReleaseCommand extends Command implements SignalableCommandInt
                 return self::FAILURE;
             }
 
-            $repository = $workflowSelectors === [] ? null : $git->githubOrigin($projectRoot);
-            $workflows = $workflowSelectors === [] || $repository === null
+            $originFingerprint = null;
+            if ($workflowSelectors === []) {
+                $repository = spin(
+                    fn (): string => $publisher->repository($projectRoot),
+                    'Resolving the GitHub release repository...',
+                );
+                try {
+                    $origin = $git->githubOrigin($projectRoot);
+                } catch (RuntimeException) {
+                    $origin = null;
+                }
+
+                if ($origin !== $repository) {
+                    $originFingerprint = $git->originFingerprint($projectRoot);
+                }
+            } else {
+                $repository = $git->githubOrigin($projectRoot);
+            }
+            $workflows = $workflowSelectors === []
                 ? []
-                : $releaseGate->resolveWorkflows($projectRoot, $repository, $workflowSelectors);
+                : spin(
+                    fn (): array => $releaseGate->resolveWorkflows($projectRoot, $repository, $workflowSelectors),
+                    'Resolving the required GitHub Actions workflows...',
+                );
 
             throw_if(
-                $pending !== null && ($pending->repository !== $repository || ! $pending->requiresWorkflows($workflows)),
+                $pending !== null && ($pending->repository !== $repository
+                    || ($prepared?->originFingerprint !== $originFingerprint)
+                    || ! $pending->requiresWorkflows($workflows)),
                 RuntimeException::class,
                 'No prepared release matches HEAD and the current release configuration.',
             );
@@ -177,17 +204,20 @@ final class CreateReleaseCommand extends Command implements SignalableCommandInt
                 }
             }
 
+            $operation = 'resume publication of the prepared GitHub release';
             try {
                 if ($workflows !== [] && $prepared->workflows != $workflows) {
                     $prepared = $prepared->withWorkflows($workflows);
                     $preparedReleases->write($projectRoot, $prepared);
                 }
 
-                $this->publishPrepared($projectRoot, $prepared, $git, $releaseGate, $publisher);
+                $this->publishPrepared($projectRoot, $prepared, $git, $releaseGate, $publisher, $workflowTimeout);
+                $operation = "remove the local record for published release {$prepared->version}";
                 $preparedReleases->delete($projectRoot);
+                $operation = "run the after-versioning callback for published release {$prepared->version}";
                 $this->finishRelease($lifecycle, $versionableClass, $prepared->currentVersion, $prepared->version);
             } catch (Throwable $exception) {
-                $this->components->error('Unable to resume the release: '.$exception->getMessage());
+                $this->components->error("Unable to {$operation}: ".$exception->getMessage());
 
                 return self::FAILURE;
             }
@@ -195,39 +225,17 @@ final class CreateReleaseCommand extends Command implements SignalableCommandInt
             return $this->offerDeployment($projectRoot, $prepared->version);
         }
 
-        if ($intent !== null && $workflows !== []) {
-            if (! $this->option('resume') && ! confirm("Resume the release from work commit {$intent->commit}?", default: false)) {
-                $this->components->info('The pending release remains available.');
+        if ($intent !== null && ! $this->option('resume') && ! confirm("Resume the release from work commit {$intent->commit}?", default: false)) {
+            $this->components->info('The pending release remains available.');
 
-                return self::SUCCESS;
-            }
-
-            try {
-                if ($intent->workflows != $workflows) {
-                    $intent = new ReleaseCommit($intent->repository, $workflows, $intent->branch, $intent->commit);
-                    $preparedReleases->write($projectRoot, $intent);
-                }
-
-                spin(
-                    fn () => $git->pushReleaseCommit($projectRoot, $intent),
-                    'Pushing the work commit to origin...',
-                );
-                $this->components->twoColumnDetail('Work commit', $intent->commit);
-                $this->waitForWorkflows($projectRoot, $intent, $releaseGate);
-            } catch (Throwable $exception) {
-                $this->components->error('Unable to validate the work commit: '.$exception->getMessage());
-                $this->components->warn('The work commit was kept. Resume from Versioning › GitHub releases or run release:create --resume after all required workflows pass.');
-
-                return self::FAILURE;
-            }
+            return self::SUCCESS;
         }
 
         try {
-            $baseline = $git->head($projectRoot);
             throw_if(
-                $intent !== null && ($baseline !== $intent->commit || $releaseBranch->major($projectRoot) !== $major || ! $workingTree->isClean($projectRoot)),
+                $git->head($projectRoot) !== $baseline || $releaseBranch->major($projectRoot) !== $major || ! $workingTree->isClean($projectRoot),
                 RuntimeException::class,
-                'HEAD, the branch, or the working tree changed while waiting for the work commit checks.',
+                'HEAD, the branch, or the working tree changed during release validation.',
             );
             $releaseRollback->arm($git, $projectRoot, $baseline);
         } catch (RuntimeException $exception) {
@@ -309,8 +317,9 @@ final class CreateReleaseCommand extends Command implements SignalableCommandInt
                 }
 
                 if ($syncPackageJsonVersion) {
-                    $packageVersionWriter->write($projectRoot, $selectedVersion);
-                    $this->components->twoColumnDetail('package.json version', $selectedVersion);
+                    foreach ($packageVersionWriter->write($projectRoot, $selectedVersion) as $filename) {
+                        $this->components->twoColumnDetail("{$filename} version", $selectedVersion);
+                    }
                 }
             }
 
@@ -398,79 +407,46 @@ final class CreateReleaseCommand extends Command implements SignalableCommandInt
                 'Committing the release files...',
             );
             $this->components->twoColumnDetail('Commit', $commit);
+            $releaseCommit = $git->head($projectRoot);
 
-            if ($workflows !== []) {
-                $operation = 'record the prepared release';
-                $prepared = new PreparedRelease(
-                    $repository,
-                    $workflows,
-                    $branch,
-                    $git->head($projectRoot),
-                    $currentVersion,
-                    $selectedVersion,
-                    $releaseTitle,
-                    $releaseNotes->body,
-                );
-                $preparedReleases->write($projectRoot, $prepared);
-                $releaseRollback->disarm();
-                $checkpoint->clear();
-
-                $operation = 'publish the prepared GitHub release';
-                try {
-                    $this->publishPrepared($projectRoot, $prepared, $git, $releaseGate, $publisher);
-                } catch (Throwable $exception) {
-                    $this->components->warn('The prepared release commit was kept. Resume from Versioning › GitHub releases or run release:create --resume after all required workflows pass.');
-
-                    throw $exception;
-                }
-
-                $preparedReleases->delete($projectRoot);
-                $operation = 'run the after-versioning callback';
-                $this->finishRelease($lifecycle, $versionableClass, $currentVersion, $selectedVersion);
-
-                return $this->offerDeployment($projectRoot, $selectedVersion);
-            }
-
-            $operation = 'push the release commit';
-            spin(
-                function () use ($git, $projectRoot, $releaseRollback): void {
-                    $git->push($projectRoot);
-                    $releaseRollback->markPushed();
-                },
-                'Pushing the release commit to origin...',
+            $operation = 'record the prepared release';
+            $prepared = new PreparedRelease(
+                $repository,
+                $workflows,
+                $branch,
+                $releaseCommit,
+                $currentVersion,
+                $selectedVersion,
+                $releaseTitle,
+                $releaseNotes->body,
+                $originFingerprint,
             );
-            $this->components->success('Pushed the release commit to origin.');
-
-            $selected = $semanticVersion->parse($selectedVersion);
-            $operation = 'publish the GitHub release';
-            $releaseUrl = spin(
-                fn (): string => $publisher->publish(
-                    $projectRoot,
-                    $selectedVersion,
-                    $branch,
-                    $releaseTitle,
-                    $releaseNotes->body,
-                    $selected?->prerelease !== null,
-                ),
-                'Publishing the GitHub release...',
-            );
-            $this->components->twoColumnDetail('GitHub release', $releaseUrl);
+            $preparedReleases->write($projectRoot, $prepared);
+            $releaseRollback->disarm();
             $checkpoint->clear();
 
-            $operation = 'run the after-versioning callback';
+            $operation = 'publish the prepared GitHub release';
+            try {
+                $this->publishPrepared($projectRoot, $prepared, $git, $releaseGate, $publisher, $workflowTimeout);
+            } catch (Throwable $exception) {
+                $this->components->warn('The prepared release commit was kept. To retry after addressing the error, open Versioning › GitHub releases or run release:create --resume.');
+
+                throw $exception;
+            }
+
+            $operation = "remove the local record for published release {$selectedVersion}";
+            $preparedReleases->delete($projectRoot);
+            $operation = "run the after-versioning callback for published release {$selectedVersion}";
             $this->finishRelease($lifecycle, $versionableClass, $currentVersion, $selectedVersion);
-            $releaseRollback->disarm();
 
             return $this->offerDeployment($projectRoot, $selectedVersion);
         } catch (Throwable $exception) {
-            if (! $releaseRollback->wasPushed()) {
-                try {
-                    if ($releaseRollback->rollback()) {
-                        $this->components->warn('Rolled back all release changes in the Git working tree.');
-                    }
-                } catch (Throwable $rollbackException) {
-                    $this->components->error('The release failed and the Git working tree could not be rolled back: '.$rollbackException->getMessage());
+            try {
+                if ($releaseRollback->rollback()) {
+                    $this->components->warn('Rolled back all release changes in the Git working tree.');
                 }
+            } catch (Throwable $rollbackException) {
+                $this->components->error('The release failed and the Git working tree could not be rolled back: '.$rollbackException->getMessage());
             }
 
             $this->components->error("Unable to {$operation}: ".$exception->getMessage());
@@ -511,18 +487,47 @@ final class CreateReleaseCommand extends Command implements SignalableCommandInt
         ReleaseGitRepository $git,
         GitHubReleaseGate $gate,
         GitHubReleasePublisher $publisher,
+        int $workflowTimeout,
     ): void {
+        $tagDestination = $release->originFingerprint === null ? 'origin' : $release->repository;
         spin(
-            fn () => $git->pushReleaseCommit($projectRoot, $release),
+            function () use ($git, $projectRoot, $release): void {
+                if ($release->originFingerprint === null) {
+                    $git->pushReleaseCommit($projectRoot, $release);
+
+                    return;
+                }
+
+                throw_unless(
+                    $git->originFingerprint($projectRoot) === $release->originFingerprint,
+                    RuntimeException::class,
+                    'Origin changed after the release commit was prepared.',
+                );
+                $git->push($projectRoot, $release->commit, $release->branch);
+            },
             'Pushing the prepared release commit to origin...',
         );
         $this->components->twoColumnDetail('Release commit', $release->commit);
-        $this->waitForWorkflows($projectRoot, $release, $gate);
+        $this->components->success("Pushed {$release->branch} to origin.");
+        if ($release->workflows === []) {
+            $this->components->info('No GitHub Actions workflows configured for this release.');
+        } else {
+            $this->waitForWorkflows($projectRoot, $release, $gate, $workflowTimeout);
+        }
 
-        $releaseUrl = spin(function () use ($projectRoot, $release, $git, $publisher): string {
-            $git->pushReleaseTag($projectRoot, $release);
-
-            return $publisher->publish(
+        spin(
+            function () use ($git, $projectRoot, $release, $publisher): void {
+                if ($release->originFingerprint === null) {
+                    $git->pushReleaseTag($projectRoot, $release);
+                } else {
+                    $publisher->pushTag($projectRoot, $release->repository, $release->version, $release->commit);
+                }
+            },
+            "Pushing tag {$release->version} to {$tagDestination}...",
+        );
+        $this->components->twoColumnDetail('Pushed tag', $release->version);
+        $releaseUrl = spin(
+            fn (): string => $publisher->publish(
                 $projectRoot,
                 $release->version,
                 $release->commit,
@@ -530,18 +535,21 @@ final class CreateReleaseCommand extends Command implements SignalableCommandInt
                 $release->body,
                 str_contains($release->version, '-'),
                 $release->repository,
-            );
-        }, 'Publishing the verified GitHub release...');
+            ),
+            'Publishing the GitHub release...',
+        );
         $this->components->twoColumnDetail('GitHub release', $releaseUrl);
     }
 
-    private function waitForWorkflows(string $projectRoot, ReleaseCommit $release, GitHubReleaseGate $gate): void
+    private function waitForWorkflows(string $projectRoot, PreparedRelease $release, GitHubReleaseGate $gate, int $timeoutSeconds): void
     {
         $this->components->info("Waiting for GitHub Actions on {$release->branch}.");
+        $this->components->twoColumnDetail('Workflow timeout', "{$timeoutSeconds} seconds");
         $runUrls = [];
         $gate->waitForSuccess(
             $projectRoot,
             $release,
+            timeoutSeconds: $timeoutSeconds,
             onProgress: function (GitHubWorkflowProgress $progress) use (&$runUrls): void {
                 $status = match ($progress->status) {
                     null => 'Waiting for GitHub to create the push run',
@@ -565,10 +573,9 @@ final class CreateReleaseCommand extends Command implements SignalableCommandInt
                 }
             },
         );
-        $commit = $release instanceof PreparedRelease ? 'release commit' : 'work commit';
         $summary = count($release->workflows) === 1
-            ? "The {$release->workflows[0]->selector} workflow passed for the {$commit}."
-            : "All required workflows passed for the {$commit}.";
+            ? "The {$release->workflows[0]->selector} workflow passed for the release commit."
+            : 'All required workflows passed for the release commit.';
         $this->components->success($summary);
     }
 
@@ -652,12 +659,6 @@ final class CreateReleaseCommand extends Command implements SignalableCommandInt
 
         if ($this->releaseRollback === null || ! $this->releaseRollback->isArmed()) {
             $this->components->warn('SIGTERM received with no active release rollback. No rollback was required.');
-
-            return 128 + self::SIGTERM;
-        }
-
-        if ($this->releaseRollback->wasPushed()) {
-            $this->components->warn('SIGTERM received after the release commit was pushed. Automatic rollback was skipped because remote changes cannot be safely reverted.');
 
             return 128 + self::SIGTERM;
         }

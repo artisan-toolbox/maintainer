@@ -7,22 +7,20 @@ use App\Ai\Agents\ReleaseVersionAgent;
 use App\Commands\Versioning\CreateReleaseCommand;
 use App\Support\Ai\ReleaseChangeAnalyzer;
 use App\Support\BrowserLauncher;
-use App\Support\Configuration\MaintainerConfiguration;
 use App\Support\Git\CommitMessageMode;
 use App\Support\Git\CommitMessageReviewer;
 use App\Support\Git\CommitWorkflowPrompts;
 use App\Support\Git\GitFileSelector;
 use App\Support\Quality\QualityCheckPrompt;
-use App\Support\Quality\QualityCommand;
-use App\Support\Quality\QualityCommandAvailability;
 use App\Support\Quality\QualityCommitPrompt;
-use App\Support\Quality\QualityTool;
 use App\Support\Release\GitCliReleaseRepository;
 use App\Support\Release\GitHubReleaseGate;
 use App\Support\Release\GitHubReleasePublisher;
 use App\Support\Release\GitHubReleaseSource;
+use App\Support\Release\GitHubReleaseWorkflow;
 use App\Support\Release\PreparedReleaseStore;
 use App\Support\Release\ReleaseChangeSet;
+use App\Support\Release\ReleaseCommit;
 use App\Support\Release\ReleaseDiffReviewer;
 use App\Support\Release\ReleaseGitRepository;
 use App\Support\Release\ReleaseTitleReviewer;
@@ -31,6 +29,7 @@ use Illuminate\Contracts\Console\Kernel;
 use Illuminate\Filesystem\Filesystem;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Support\Facades\Artisan;
+use Illuminate\Support\Sleep;
 use Illuminate\Support\Str;
 use Laravel\Ai\Prompts\AgentPrompt;
 use Laravel\Prompts\ConfirmPrompt;
@@ -48,57 +47,7 @@ use Tests\Fakes\FakeGitHubReleaseSource;
 use Tests\Fakes\FakeReleaseDiffReviewer;
 use Tests\Fakes\FakeReleaseGitRepository;
 use Tests\Fakes\FakeReleaseVersionSelector;
-
-final class ReleaseFixCommandFixture implements QualityCommand
-{
-    /** @var list<int> */
-    private static array $exitCodes = [0];
-
-    private static int $invocations = 0;
-
-    public static function returnExitCodes(int ...$exitCodes): void
-    {
-        self::$exitCodes = $exitCodes;
-        self::$invocations = 0;
-    }
-
-    public function name(): string
-    {
-        return 'release-fix';
-    }
-
-    public function label(): string
-    {
-        return 'Release formatter';
-    }
-
-    public function availability(string $projectRoot): QualityCommandAvailability
-    {
-        return QualityCommandAvailability::available();
-    }
-
-    public function configurationTool(): ?QualityTool
-    {
-        return null;
-    }
-
-    public function command(
-        string $projectRoot,
-        ?string $configurationPath,
-        MaintainerConfiguration $configuration,
-    ): array {
-        $exitCode = self::$exitCodes[self::$invocations] ?? 0;
-        self::$invocations++;
-
-        return [
-            PHP_BINARY,
-            '-r',
-            '$path = $argv[1].\'/CHANGELOG.md\'; $contents = file_get_contents($path); if (str_contains($contents, \'<!-- formatted before release commit -->\')) { echo "CHECKED_FORMATTED_CHANGELOG\\n"; } else { file_put_contents($path, rtrim($contents)."\\n\\n<!-- formatted before release commit -->\\n"); } exit((int) $argv[2]);',
-            $projectRoot,
-            (string) $exitCode,
-        ];
-    }
-}
+use Tests\Support\ReleaseFixCommandFixture;
 
 /**
  * @param  Closure(string, Filesystem): void  $callback
@@ -264,7 +213,7 @@ it('continues when the Git working tree is clean', function () {
             ->and(resolve(FakeReleaseGitRepository::class)->pushed)->toBeTrue()
             ->and(resolve(FakeGitHubReleasePublisher::class)->published)->toMatchArray([
                 'version' => '1.0.1',
-                'target' => '1.x',
+                'target' => str_repeat('a', 40),
                 'title' => '1.0.1 - Improve the release workflow',
                 'prerelease' => false,
             ]);
@@ -315,14 +264,13 @@ it('offers to deploy the published tag when a local recipe exists', function (st
     'YAML deployment failed' => ['deploy.yaml', 'yes', 7],
 ]);
 
-it('keeps the work commit and waits for its CI before preparing a combined release', function (string $entryPoint, string $resumeEntryPoint): void {
-    withinTemporaryReleaseProject(function (string $directory, Filesystem $files) use ($entryPoint, $resumeEntryPoint): void {
+it('pushes both commits together and waits only for the prepared release before pushing its tag', function (string $entryPoint): void {
+    withinTemporaryReleaseProject(function (string $directory, Filesystem $files) use ($entryPoint): void {
         putPhpConfiguration($files, $directory.'/config/dev_maintainer.php', [
-            'release' => ['workflow' => 'tests.yml'],
+            'release' => ['workflow' => $entryPoint === 'ungated' ? null : 'tests.yml'],
         ]);
         $files->put($directory.'/example.txt', "Change to release\n");
         SelectPrompt::fallbackWhen(true);
-        ConfirmPrompt::fallbackWhen(true);
         app()->instance(CommitWorkflowPrompts::class, new CommitWorkflowPrompts(
             reviewDiff: static fn (): bool => false,
             messageMode: static fn (): CommitMessageMode => CommitMessageMode::Manual,
@@ -331,13 +279,23 @@ it('keeps the work commit and waits for its CI before preparing a combined relea
         app()->instance(CommitMessageReviewer::class, new CommitMessageReviewer(static fn (): string => 'fix: update the example'));
 
         $git = resolve(FakeReleaseGitRepository::class);
-        $git->useRealHeadForWork = true;
+        $git->useRealCommits = true;
+        if ($entryPoint === 'legacy') {
+            new Process(['git', 'add', '--all'], $directory)->mustRun();
+            new Process(['git', 'commit', '-m', 'fix: update the example'], $directory)->mustRun();
+            resolve(PreparedReleaseStore::class)->write($directory, new ReleaseCommit(
+                $git->githubOrigin($directory),
+                [new GitHubReleaseWorkflow('tests.yml')],
+                '1.x',
+                $git->head($directory),
+            ));
+        }
+
         $publisher = resolve(FakeGitHubReleasePublisher::class);
         $versionFile = $directory.'/src/ProjectVersion.php';
-        $workChecks = 0;
-        $releaseChecks = 0;
+        $checkedCommits = [];
         app()->instance(GitHubReleaseGate::class, new GitHubReleaseGate(
-            function (array $command) use ($directory, $git, $publisher, $files, $versionFile, &$workChecks, &$releaseChecks): Process {
+            function (array $command) use ($git, $publisher, $files, $versionFile, &$checkedCommits): Process {
                 if ($command[1] === 'api') {
                     return new Process([PHP_BINARY, '-r', 'echo $argv[1];', json_encode([['workflows' => [
                         ['id' => 42, 'name' => 'Tests', 'path' => '.github/workflows/tests.yml', 'state' => 'active'],
@@ -345,21 +303,11 @@ it('keeps the work commit and waits for its CI before preparing a combined relea
                 }
 
                 $commit = $command[array_search('--commit', $command, true) + 1];
-                if ($git->committed) {
-                    $releaseChecks++;
-                    expect($commit)->toBe($git->pushedRelease?->commit)
-                        ->and($files->get($versionFile))->toContain("VERSION = '1.0.1'");
-                    $conclusion = 'success';
-                } else {
-                    $workChecks++;
-                    $head = trim(new Process(['git', 'rev-parse', 'HEAD'], $directory)->mustRun()->getOutput());
-                    expect($files->get($versionFile))->toContain("VERSION = '1.0.0'")
-                        ->and($git->pushedWorkCommit?->commit)->toBe($head)
-                        ->and($commit)->toBe($head);
-                    $conclusion = $workChecks === 1 ? 'failure' : 'success';
-                }
-
-                expect($git->taggedRelease)->toBeNull()
+                $checkedCommits[] = $commit;
+                expect($git->pushedWorkCommit)->toBeNull()
+                    ->and($git->pushedRelease?->commit)->toBe($commit)
+                    ->and($files->get($versionFile))->toContain("VERSION = '1.0.1'")
+                    ->and($git->taggedRelease)->toBeNull()
                     ->and($publisher->published)->toBeNull();
 
                 return new Process([PHP_BINARY, '-r', 'echo $argv[1];', json_encode([[
@@ -367,54 +315,170 @@ it('keeps the work commit and waits for its CI before preparing a combined relea
                     'headBranch' => '1.x',
                     'event' => 'push',
                     'status' => 'completed',
-                    'conclusion' => $conclusion,
+                    'conclusion' => 'success',
                     'url' => 'https://github.com/example/project/actions/runs/42',
                     'workflowDatabaseId' => 42,
                 ]], flags: JSON_THROW_ON_ERROR)]);
             },
         ));
 
-        $start = $entryPoint === 'menu'
-            ? $this->artisan('maintainer')
+        $start = match ($entryPoint) {
+            'menu' => $this->artisan('maintainer')
                 ->expectsQuestion('What would you like to manage?', 'versioning')
                 ->expectsQuestion('Choose a versioning workflow', 'commit')
-                ->expectsQuestion('What would you like to do after creating the commit?', 'release')
-            : $this->artisan('commit', ['--release' => true]);
+                ->expectsQuestion('What would you like to do after creating the commit?', 'release'),
+            'legacy' => $this->artisan('release:create', ['--resume' => true]),
+            default => $this->artisan('commit', ['--release' => true]),
+        };
 
-        $start->expectsOutputToContain('release:create --resume')->assertFailed()->run();
+        $start->assertSuccessful()->run();
 
-        $head = trim(new Process(['git', 'rev-parse', 'HEAD'], $directory)->mustRun()->getOutput());
-        expect(new Process(['git', 'show', 'HEAD:example.txt'], $directory)->mustRun()->getOutput())->toBe("Change to release\n")
-            ->and($workChecks)->toBe(1)
-            ->and($releaseChecks)->toBe(0)
-            ->and($git->taggedRelease)->toBeNull()
-            ->and($publisher->published)->toBeNull()
-            ->and($files->get($versionFile))->toContain("VERSION = '1.0.0'");
+        expect(new Process(['git', 'show', 'HEAD^:example.txt'], $directory)->mustRun()->getOutput())->toBe("Change to release\n")
+            ->and(new Process(['git', 'show', 'HEAD^:src/ProjectVersion.php'], $directory)->mustRun()->getOutput())->toContain("VERSION = '1.0.0'")
+            ->and(new Process(['git', 'show', 'HEAD:src/ProjectVersion.php'], $directory)->mustRun()->getOutput())->toContain("VERSION = '1.0.1'")
+            ->and(trim(new Process(['git', 'rev-list', '--count', '1.0.0..HEAD'], $directory)->mustRun()->getOutput()))->toBe('2')
+            ->and($publisher->published['target'])->toBe($git->head($directory))
+            ->and($git->branchPushes)->toBe([$publisher->published['target']])
+            ->and($checkedCommits)->toBe($entryPoint === 'ungated' ? [] : [$publisher->published['target']])
+            ->and($git->taggedRelease)->toEqual($git->pushedRelease)
+            ->and($git->taggedRelease?->commit)->toBe($publisher->published['target'])
+            ->and(resolve(PreparedReleaseStore::class)->read($directory))->toBeNull();
+    });
+})->with(['cli', 'menu', 'ungated', 'legacy']);
 
-        $this->artisan('release:create', ['--resume' => true, '--no-interaction' => true])
-            ->expectsOutputToContain('Resuming a release from the work commit requires interactive input.')
+it('resumes a release without CI from its saved commit, tag, and notes after publication fails', function (bool $separateOrigin): void {
+    withinTemporaryReleaseProject(function (string $directory, Filesystem $files) use ($separateOrigin): void {
+        $files->append($directory.'/example.txt', "Fix for the next release\n");
+        new Process(['git', 'add', 'example.txt'], $directory)->mustRun();
+        new Process(['git', 'commit', '-m', 'fix: update the example'], $directory)->mustRun();
+        $git = resolve(FakeReleaseGitRepository::class);
+        $git->useRealCommits = true;
+        if ($separateOrigin) {
+            $git->origin = 'github.com/example/mirror';
+        }
+        $origin = $git->origin;
+        $publisher = resolve(FakeGitHubReleasePublisher::class);
+        $publisher->fail = true;
+
+        $this->artisan('release:create')
+            ->expectsOutputToContain('No GitHub Actions workflows configured')
+            ->expectsOutputToContain('release:create --resume')
+            ->expectsOutputToContain('GitHub publication unavailable.')
             ->assertFailed()
             ->run();
 
-        $resume = $resumeEntryPoint === 'menu'
-            ? $this->artisan('maintainer')
-                ->expectsQuestion('What would you like to manage?', 'versioning')
-                ->expectsQuestion('Choose a versioning workflow', 'release:create')
-                ->expectsConfirmation("Resume the release from work commit {$head}?", 'yes')
-            : $this->artisan('release:create', ['--resume' => true]);
+        $store = resolve(PreparedReleaseStore::class);
+        $prepared = $store->read($directory);
+        expect($prepared?->workflows)->toBe([])
+            ->and($prepared?->commit)->toBe($git->head($directory))
+            ->and($publisher->published)->toBeNull();
+        if ($separateOrigin) {
+            expect($publisher->pushedTag)->toMatchArray([
+                'repository' => $prepared->repository,
+                'tag' => $prepared->version,
+                'commit' => $prepared->commit,
+            ]);
+        } else {
+            expect($git->taggedRelease)->toEqual($prepared);
+        }
 
-        $resume->assertSuccessful()->run();
+        $git->origin = 'github.com/example/other';
+        $this->artisan('release:create', ['--resume' => true, '--no-interaction' => true])
+            ->expectsOutputToContain('No prepared release matches HEAD and the current release configuration.')
+            ->assertFailed()
+            ->run();
+        expect($git->branchPushes)->toBe([$prepared->commit]);
 
-        expect($workChecks)->toBe(2)
-            ->and($releaseChecks)->toBe(1)
-            ->and($git->taggedRelease)->toEqual($git->pushedRelease)
-            ->and($publisher->published['target'])->toBe($git->taggedRelease?->commit)
-            ->and(resolve(PreparedReleaseStore::class)->read($directory))->toBeNull();
+        $git->origin = $origin;
+        $publisher->fail = false;
+        $this->artisan('release:create', ['--resume' => true, '--no-interaction' => true])
+            ->assertSuccessful()
+            ->run();
+
+        expect($publisher->verifiedTagRepository)->toBe($prepared->repository)
+            ->and($publisher->published)->toMatchArray([
+                'version' => $prepared->version,
+                'target' => $prepared->commit,
+                'title' => $prepared->title,
+                'body' => $prepared->body,
+            ])
+            ->and($git->taggedRelease)->toEqual($separateOrigin ? null : $prepared)
+            ->and($git->branchPushes)->toBe([$prepared->commit, $prepared->commit])
+            ->and($store->read($directory))->toBeNull()
+            ->and(trim(new Process(['git', 'rev-list', '--count', '1.0.0..HEAD'], $directory)->mustRun()->getOutput()))->toBe('2');
     });
-})->with([
-    'combined CLI, resume from the release menu' => ['cli', 'menu'],
-    'combined menu, resume from the CLI' => ['menu', 'cli'],
-]);
+})->with(['matching GitHub origin' => false, 'a separate push origin' => true]);
+
+it('times out a queued GitHub workflow using the configured deadline and keeps the release for retry', function (): void {
+    withinTemporaryReleaseProject(function (string $directory, Filesystem $files): void {
+        putPhpConfiguration($files, $directory.'/config/dev_maintainer.php', [
+            'release' => ['workflow' => 'tests.yml', 'workflow_timeout_seconds' => 4],
+        ]);
+        new Process(['git', 'add', 'config/dev_maintainer.php'], $directory)->mustRun();
+        new Process(['git', 'commit', '-m', 'Configure release wait'], $directory)->mustRun();
+        $git = resolve(FakeReleaseGitRepository::class);
+        $now = 0;
+        $url = 'https://github.com/example/project/actions/runs/42';
+        app()->instance(GitHubReleaseGate::class, new GitHubReleaseGate(
+            function (array $command) use ($git, $url, &$now): Process {
+                if ($command[1] === 'api') {
+                    $result = [['workflows' => [
+                        ['id' => 42, 'name' => 'Tests', 'path' => '.github/workflows/tests.yml', 'state' => 'active'],
+                    ]]];
+                } else {
+                    $result = [[
+                        'headSha' => $git->pushedRelease?->commit,
+                        'headBranch' => '1.x',
+                        'event' => 'push',
+                        'status' => 'queued',
+                        'conclusion' => '',
+                        'url' => $url,
+                        'workflowDatabaseId' => 42,
+                    ]];
+                    $now = 4_000_000_000;
+                }
+
+                return new Process([PHP_BINARY, '-r', 'echo $argv[1];', json_encode($result, flags: JSON_THROW_ON_ERROR)]);
+            },
+            function () use (&$now): int {
+                return $now;
+            },
+        ));
+
+        Sleep::fake();
+        try {
+            $this->artisan('release:create')
+                ->expectsOutputToContain('4 seconds')
+                ->expectsOutputToContain("Timed out waiting for tests.yml (run still pending, last seen queued: {$url})")
+                ->expectsOutputToContain('release:create --resume')
+                ->assertFailed()
+                ->run();
+        } finally {
+            Sleep::fake(false);
+        }
+
+        expect(resolve(PreparedReleaseStore::class)->read($directory))->toEqual($git->pushedRelease)
+            ->and($git->taggedRelease)->toBeNull()
+            ->and(resolve(FakeGitHubReleasePublisher::class)->published)->toBeNull();
+    });
+});
+
+it('rejects an invalid workflow timeout before pushing', function (mixed $timeout): void {
+    withinTemporaryReleaseProject(function (string $directory, Filesystem $files) use ($timeout): void {
+        putPhpConfiguration($files, $directory.'/config/dev_maintainer.php', [
+            'release' => ['workflow_timeout_seconds' => $timeout],
+        ]);
+        new Process(['git', 'add', 'config/dev_maintainer.php'], $directory)->mustRun();
+        new Process(['git', 'commit', '-m', 'Configure invalid release wait'], $directory)->mustRun();
+
+        $this->artisan('release:create')
+            ->expectsOutputToContain('release.workflow_timeout_seconds option must be a positive integer.')
+            ->assertFailed()
+            ->run();
+
+        expect(resolve(FakeReleaseGitRepository::class)->branchPushes)->toBe([]);
+    });
+})->with([0, -1, '30']);
 
 it('keeps a failed prepared release and publishes the exact same commit after all required CI passes', function (string $entryPoint, string|array $workflow) {
     withinTemporaryReleaseProject(function (string $directory, Filesystem $files) use ($entryPoint, $workflow): void {
@@ -426,7 +490,6 @@ it('keeps a failed prepared release and publishes the exact same commit after al
         new Process(['git', 'commit', '-m', 'Require release CI'], $directory)->mustRun();
 
         $git = resolve(FakeReleaseGitRepository::class);
-        $git->useRealHeadForWork = $entryPoint === 'quality';
         $runs = is_array($workflow)
             ? [42 => ['success', 'success'], 43 => ['failure', 'success']]
             : [42 => ['failure', 'success']];
@@ -441,7 +504,7 @@ it('keeps a failed prepared release and publishes the exact same commit after al
                     return new Process([PHP_BINARY, '-r', 'echo $argv[1];', $catalog]);
                 }
 
-                $release = $git->committed ? $git->pushedRelease : $git->pushedWorkCommit;
+                $release = $git->pushedRelease;
                 expect($release)->not->toBeNull();
                 expect($git->taggedRelease)->toBeNull();
                 expect($command)->toContain('--commit', $release->commit);
@@ -452,7 +515,7 @@ it('keeps a failed prepared release and publishes the exact same commit after al
                     'headBranch' => $release->branch,
                     'event' => 'push',
                     'status' => 'completed',
-                    'conclusion' => $git->committed ? array_shift($runs[$workflowId]) : 'success',
+                    'conclusion' => array_shift($runs[$workflowId]),
                     'url' => "https://github.com/example/project/actions/runs/{$workflowId}",
                     'workflowDatabaseId' => $workflowId,
                 ]], flags: JSON_THROW_ON_ERROR);
@@ -718,9 +781,6 @@ it('identifies release change analysis failures and rolls back the worktree', fu
 it('resumes completed changelog batches after a provider timeout', function () {
     withinTemporaryReleaseProject(function (string $directory, Filesystem $files): void {
         $git = static fn (string ...$arguments): string => trim(new Process(['git', ...$arguments], $directory)->mustRun()->getOutput());
-        $git('init', '--bare', 'vendor/origin.git');
-        $git('remote', 'add', 'origin', 'vendor/origin.git');
-        $git('push', '-u', 'origin', 'HEAD');
 
         for ($number = 1; $number <= 18; $number++) {
             $files->append($directory.'/example.txt', "Fixture change {$number}\n");
@@ -743,7 +803,7 @@ it('resumes completed changelog batches after a provider timeout', function () {
             return ['entries' => []];
         });
 
-        app()->instance(ReleaseGitRepository::class, resolve(GitCliReleaseRepository::class));
+        resolve(FakeReleaseGitRepository::class)->useRealCommits = true;
 
         $this->artisan('release:create')
             ->expectsOutputToContain('Operation timed out')
@@ -935,7 +995,7 @@ it('uses the version selected by the user instead of the suggested default', fun
     });
 });
 
-it('offers to set the root package.json version to the selected release version', function (string $answer, string $expectedVersion) {
+it('offers to sync the npm manifest and lockfile to the selected release version', function (string $answer, string $expectedVersion) {
     ConfirmPrompt::fallbackWhen(true);
 
     withinTemporaryReleaseProject(function (string $directory, Filesystem $files) use ($answer, $expectedVersion): void {
@@ -951,7 +1011,24 @@ it('offers to set the root package.json version to the selected release version'
 JSON;
         $path = $directory.'/package.json';
         $files->put($path, $manifest."\n");
-        new Process(['git', 'add', 'package.json'], $directory)->mustRun();
+        $lockPath = $directory.'/package-lock.json';
+        $lockfile = <<<'JSON'
+{
+  "name": "@fixture/client",
+  "version": "0.1.0",
+  "lockfileVersion": 3,
+  "packages": {
+    "": {
+      "version": "0.1.0"
+    },
+    "node_modules/independent": {
+      "version": "2.3.4"
+    }
+  }
+}
+JSON;
+        $files->put($lockPath, $lockfile."\n");
+        new Process(['git', 'add', 'package.json', 'package-lock.json'], $directory)->mustRun();
         new Process(['git', 'commit', '-m', 'Add frontend manifest'], $directory)->mustRun();
         resolve(FakeReleaseVersionSelector::class)->selected = '1.1.0-beta.1';
 
@@ -961,6 +1038,7 @@ JSON;
             ->assertSuccessful();
 
         expect($files->get($path))->toBe(str_replace('0.1.0', $expectedVersion, $manifest)."\n")
+            ->and($files->get($lockPath))->toBe(str_replace('0.1.0', $expectedVersion, $lockfile)."\n")
             ->and($files->get($directory.'/src/ProjectVersion.php'))
             ->toContain("public const string VERSION = '1.1.0-beta.1';");
     });
@@ -1149,6 +1227,7 @@ PHP
         );
         new Process(['git', 'add', '--all'], $directory)->mustRun();
         new Process(['git', 'commit', '-m', 'Add failing lifecycle'], $directory)->mustRun();
+        new Process(['git', 'remote', 'add', 'origin', 'https://github.com/example/project.git'], $directory)->mustRun();
         app()->instance(ReleaseGitRepository::class, new GitCliReleaseRepository);
         resolve(FakeReleaseVersionSelector::class)->selected = '1.0.1';
 
@@ -1342,7 +1421,7 @@ it('supports the SemVer initial-development lifecycle on a zero-major branch', f
             ->toContain("public const string VERSION = '0.1.0';")
             ->and(resolve(FakeGitHubReleasePublisher::class)->published)->toMatchArray([
                 'version' => '0.1.0',
-                'target' => '0.x',
+                'target' => str_repeat('a', 40),
                 'prerelease' => false,
             ]);
     });

@@ -188,7 +188,7 @@ it('runs the available commit action after an interactive quality workflow', fun
     ConfirmPrompt::fallbackWhen(true);
     SelectPrompt::fallbackWhen(true);
 
-    withinTemporaryProject(function (string $directory, Filesystem $files) use ($choice, $releaseExitCode, $runChecksAfterFix, $workflowConfigured): void {
+    withinTemporaryProject(function (string $directory, Filesystem $files) use ($choice, $releaseExitCode, $runChecksAfterFix): void {
         installFakeComposerQualityBinary($directory, $files, 'pest');
         $files->put($directory.'/phpunit.xml', "<phpunit/>\n");
         $files->put($directory.'/.gitignore', "/vendor/\n/quality.log\n");
@@ -199,7 +199,7 @@ it('runs the available commit action after an interactive quality workflow', fun
             $files->put($directory.'/pint.json', "{}\n");
         }
 
-        if ($choice === 'release' && $workflowConfigured) {
+        if ($choice === 'release') {
             putPhpConfiguration($files, $directory.'/config/dev_maintainer.php', [
                 'release' => ['workflow' => 'tests.yml'],
             ]);
@@ -250,19 +250,15 @@ it('runs the available commit action after an interactive quality workflow', fun
             ]);
         }
 
-        if (! $workflowConfigured) {
-            $quality->expectsOutputToContain('Configure release.workflow');
-        }
-
         $quality->assertExitCode($releaseExitCode)->run();
 
-        expect($releaseStarted)->toBe($choice === 'release' && $workflowConfigured)
+        expect($releaseStarted)->toBe($choice === 'release')
             ->and($pushOffered)->toBe($choice === 'commit')
             ->and(new Process(['git', 'show', 'HEAD:example.txt'], $directory)->mustRun()->getOutput())->toBe("updated\n");
     });
 })->with([
     'commit' => ['commit', 0],
-    'missing workflow stops after local checks' => ['release', 1, true, false],
+    'release without a workflow after local checks' => ['release', 0, true, false],
     'commit and release' => ['release', 0],
     'commit and release after a fix and check' => ['release', 0, true],
     'commit after declining the check' => ['commit', 0, false],

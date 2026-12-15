@@ -54,37 +54,39 @@ final class GitCliReleaseRepository implements ReleaseGitRepository
         return trim($this->run(['git', 'commit', '--message', "chore(release): prepare {$version}"], $projectRoot));
     }
 
-    public function push(string $projectRoot): void
+    public function push(string $projectRoot, string $commit, string $branch): void
     {
-        $this->run(['git', 'push', 'origin', 'HEAD'], $projectRoot);
+        $this->pushReference($projectRoot, $commit, "refs/heads/{$branch}");
+    }
+
+    public function originFingerprint(string $projectRoot): string
+    {
+        return hash('sha256', trim($this->run(['git', 'remote', 'get-url', '--push', '--all', 'origin'], $projectRoot)));
     }
 
     public function githubOrigin(string $projectRoot): string
     {
-        $fetch = trim($this->run(['git', 'remote', 'get-url', '--all', 'origin'], $projectRoot));
-        $push = trim($this->run(['git', 'remote', 'get-url', '--push', '--all', 'origin'], $projectRoot));
+        $fetch = $this->githubRepository(trim($this->run(['git', 'remote', 'get-url', '--all', 'origin'], $projectRoot)));
+        $push = $this->githubRepository(trim($this->run(['git', 'remote', 'get-url', '--push', '--all', 'origin'], $projectRoot)));
         throw_unless(
-            $fetch === $push
-                && preg_match(
-                    '~^(?:https?://|ssh://(?:git@)?|git@)([a-zA-Z0-9.-]+)[/:]([a-zA-Z0-9_.-]+)/([a-zA-Z0-9_.-]+)\z~',
-                    $fetch,
-                    $matches,
-                ) === 1,
+            $fetch !== null && $fetch === $push,
             RuntimeException::class,
-            'A release protected by GitHub Actions requires one matching GitHub fetch and push URL for origin.',
+            'Set one GitHub fetch URL and one push URL for origin. Both must identify the same repository.',
         );
 
-        return strtolower($matches[1].'/'.$matches[2].'/'.preg_replace('/\.git\z/', '', $matches[3]));
+        return $fetch;
     }
 
     public function pushReleaseCommit(string $projectRoot, ReleaseCommit $release): void
     {
-        $this->pushReleaseReference($projectRoot, $release, "refs/heads/{$release->branch}");
+        $this->assertReleaseOrigin($projectRoot, $release);
+        $this->push($projectRoot, $release->commit, $release->branch);
     }
 
     public function pushReleaseTag(string $projectRoot, PreparedRelease $release): void
     {
-        $this->pushReleaseReference($projectRoot, $release, "refs/tags/{$release->version}");
+        $this->assertReleaseOrigin($projectRoot, $release);
+        $this->pushReference($projectRoot, $release->commit, "refs/tags/{$release->version}");
     }
 
     public function rollback(string $projectRoot, string $reference): void
@@ -93,18 +95,41 @@ final class GitCliReleaseRepository implements ReleaseGitRepository
         $this->run(['git', 'clean', '-fd'], $projectRoot);
     }
 
-    private function pushReleaseReference(string $projectRoot, ReleaseCommit $release, string $reference): void
+    private function githubRepository(string $url): ?string
+    {
+        $pattern = '~^(?:(?<scheme>https?|ssh)://(?:[^/@\s]+@)?|git@)(?<host>[a-zA-Z0-9.-]+)(?::(?<port>[0-9]+))?[/:](?<owner>[a-zA-Z0-9_.-]+)/(?<repository>[a-zA-Z0-9_.-]+)/?\z~i';
+        if (preg_match($pattern, $url, $matches, PREG_UNMATCHED_AS_NULL) !== 1) {
+            return null;
+        }
+
+        $scheme = strtolower($matches['scheme'] ?? 'ssh');
+        $host = strtolower($matches['host']);
+        $port = $matches['port'] === null ? null : (int) $matches['port'];
+        if ($scheme === 'ssh' && $host === 'ssh.github.com' && $port === 443) {
+            $host = 'github.com';
+        }
+        if (($scheme === 'https' && $port !== null && $port !== 443) || ($scheme === 'http' && $port !== null && $port !== 80)) {
+            $host .= ':'.$port;
+        }
+
+        return $host.'/'.strtolower($matches['owner'].'/'.preg_replace('/\.git\z/i', '', $matches['repository']));
+    }
+
+    private function assertReleaseOrigin(string $projectRoot, ReleaseCommit $release): void
     {
         throw_unless(
             $this->githubOrigin($projectRoot) === $release->repository,
             RuntimeException::class,
             'Origin changed after the release commit was prepared.',
         );
+    }
 
+    private function pushReference(string $projectRoot, string $commit, string $reference): void
+    {
         $this->run([
             'git', '-c', 'push.followTags=false', '-c', 'remote.origin.mirror=false',
             'push', '--no-force', '--no-follow-tags', '--recurse-submodules=no',
-            '--', 'origin', "{$release->commit}:{$reference}",
+            '--', 'origin', "{$commit}:{$reference}",
         ], $projectRoot);
     }
 

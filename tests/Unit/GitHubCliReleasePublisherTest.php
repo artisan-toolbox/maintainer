@@ -3,6 +3,51 @@
 use App\Support\Release\GitHubCliReleasePublisher;
 use Symfony\Component\Process\Process;
 
+it('resolves the repository selected by GitHub CLI', function () {
+    $publisher = new GitHubCliReleasePublisher(
+        function (array $command): Process {
+            expect($command)->toBe(['gh', 'repo', 'view', '--json', 'url', '--jq', '.url']);
+
+            return new Process([PHP_BINARY, '-r', 'echo "https://github.com/Example/Project";']);
+        },
+    );
+
+    expect($publisher->repository('/project'))->toBe('github.com/example/project');
+});
+
+it('creates a tag at the saved commit in a separate GitHub release repository', function (?string $existingCommit, bool $matches) {
+    $commit = str_repeat('a', 40);
+    $requests = [];
+    $publisher = new GitHubCliReleasePublisher(
+        function (array $command) use (&$requests, $existingCommit): Process {
+            $requests[] = $command;
+
+            if (in_array('POST', $command, true)) {
+                return $existingCommit === null
+                    ? new Process([PHP_BINARY, '-r', 'exit(0);'])
+                    : new Process([PHP_BINARY, '-r', 'fwrite(STDERR, "Reference already exists"); exit(1);']);
+            }
+
+            return new Process([PHP_BINARY, '-r', 'echo $argv[1];', (string) $existingCommit]);
+        },
+    );
+    $push = fn () => $publisher->pushTag('/project', 'github.com/example/project', '2.0.0', $commit);
+    if ($matches) {
+        $push();
+    } else {
+        expect($push)->toThrow(RuntimeException::class, 'Reference already exists');
+    }
+
+    expect($requests[0])->toContain('repos/example/project/git/refs', 'POST', 'ref=refs/tags/2.0.0', "sha={$commit}");
+    if ($existingCommit !== null) {
+        expect($requests[1])->toContain('repos/example/project/commits/tags%2F2.0.0');
+    }
+})->with([
+    'new tag' => [null, true],
+    'tag already at that commit' => [str_repeat('a', 40), true],
+    'tag at a different commit' => [str_repeat('b', 40), false],
+]);
+
 it('publishes stable and prerelease versions with GitHub CLI', function (bool $prerelease, bool $expectsFlag) {
     $received = null;
     $publisher = new GitHubCliReleasePublisher(

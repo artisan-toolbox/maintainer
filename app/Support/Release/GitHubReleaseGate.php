@@ -7,10 +7,13 @@ use Illuminate\Support\Sleep;
 use JsonException;
 use RuntimeException;
 use Symfony\Component\Process\Exception\ExceptionInterface as ProcessException;
+use Symfony\Component\Process\Exception\ProcessTimedOutException;
 use Symfony\Component\Process\Process;
 
 final readonly class GitHubReleaseGate
 {
+    public const int DEFAULT_TIMEOUT_SECONDS = 900;
+
     private const int NANOS_PER_SECOND = 1_000_000_000;
 
     private const int PROGRESS_INTERVAL = 30;
@@ -79,7 +82,7 @@ final readonly class GitHubReleaseGate
     public function waitForSuccess(
         string $projectRoot,
         ReleaseCommit $release,
-        int $timeoutSeconds = 900,
+        int $timeoutSeconds = self::DEFAULT_TIMEOUT_SECONDS,
         ?Closure $onProgress = null,
     ): void {
         $startedAt = $this->now();
@@ -92,7 +95,15 @@ final readonly class GitHubReleaseGate
                     break 2;
                 }
 
-                $this->poll($projectRoot, $release, $watch, $startedAt, $deadline, $onProgress);
+                try {
+                    $this->poll($projectRoot, $release, $watch, $startedAt, $deadline, $timeoutSeconds === 0, $onProgress);
+                } catch (RuntimeException $exception) {
+                    if ($timeoutSeconds > 0 && $exception->getPrevious() instanceof ProcessTimedOutException && $this->now() >= $deadline) {
+                        break 2;
+                    }
+
+                    throw $exception;
+                }
             }
 
             if (array_all($watches, static fn (GitHubWorkflowWait $watch): bool => $watch->passed)
@@ -113,14 +124,17 @@ final readonly class GitHubReleaseGate
                 continue;
             }
 
-            $pending[] = $watch->workflow->selector.($watch->url === null
-                ? ' (no matching push run was found)'
-                : " (run still pending: {$watch->url})");
+            $status = $watch->status === null ? null : str_replace('_', ' ', $watch->status);
+            $pending[] = $watch->workflow->selector.match ($status) {
+                null => ' (no matching push run was found)',
+                'completed' => " (completion could not be confirmed again: {$watch->url})",
+                default => " (run still pending, last seen {$status}: {$watch->url})",
+            };
         }
 
         $detail = $pending === [] ? 'all required workflows' : implode(', ', $pending);
 
-        throw new RuntimeException("Timed out waiting for {$detail} on {$release->commit}.");
+        throw new RuntimeException("Timed out waiting for {$detail} on {$release->commit}. Resume with release:create --resume.");
     }
 
     /**
@@ -132,14 +146,17 @@ final readonly class GitHubReleaseGate
         GitHubWorkflowWait $watch,
         int|float $startedAt,
         int|float $deadline,
+        bool $singlePoll,
         ?Closure $onProgress,
     ): void {
         $workflow = $watch->workflow;
-        $run = $this->findRun($projectRoot, $release, $workflow, $deadline, recent: false);
-        if ($run === null && $workflow->id !== null) {
-            $run = $this->findRun($projectRoot, $release, $workflow, $deadline, recent: true);
+        $queryDeadline = $singlePoll ? null : $deadline;
+        $run = $this->findRun($projectRoot, $release, $workflow, $queryDeadline, recent: false);
+        if ($run === null && $workflow->id !== null && ($singlePoll || $this->now() < $deadline)) {
+            $run = $this->findRun($projectRoot, $release, $workflow, $queryDeadline, recent: true);
         }
-        $watch->url = $run['url'] ?? null;
+        $watch->url = $run['url'] ?? $watch->url;
+        $watch->status = $run['status'] ?? $watch->status;
 
         if ($onProgress !== null) {
             $this->reportProgress($projectRoot, $release, $watch, $run, $startedAt, $deadline, $onProgress);
@@ -212,7 +229,7 @@ final readonly class GitHubReleaseGate
     }
 
     /** @return array{status: string, conclusion: string, url: string, id: int|null, attempt: int|null}|null */
-    private function findRun(string $projectRoot, ReleaseCommit $release, GitHubReleaseWorkflow $workflow, int|float $deadline, bool $recent): ?array
+    private function findRun(string $projectRoot, ReleaseCommit $release, GitHubReleaseWorkflow $workflow, int|float|null $deadline, bool $recent): ?array
     {
         $selector = $workflow->id === null ? $workflow->selector : (string) $workflow->id;
         $filters = $recent
@@ -222,9 +239,10 @@ final readonly class GitHubReleaseGate
             'gh', 'run', 'list', '--repo', $release->repository, '--workflow', $selector,
             ...$filters, '--json', 'headSha,headBranch,event,status,conclusion,url,databaseId,attempt,workflowDatabaseId',
         ];
+        $timeout = $deadline === null ? 1 : min(30, max(0.001, ($deadline - $this->now()) / self::NANOS_PER_SECOND));
         $process = $this->process($command, $projectRoot);
         try {
-            $process->setTimeout(min(30, max(1, ($deadline - $this->now()) / self::NANOS_PER_SECOND)));
+            $process->setTimeout($timeout);
             $process->run();
         } catch (ProcessException $exception) {
             throw new RuntimeException("Could not read workflow {$workflow->selector}: ".$exception->getMessage(), previous: $exception);

@@ -1,5 +1,19 @@
 # Changelog
 
+## [1.14.9] - Unreleased
+
+### Features
+
+- **Animate the interactive menu header.** You can use the menu while the colorful Maintainer monogram turns inside a frame that aligns with the menu. The header stays static on later menu screens. Narrow terminals show the name and version on one line.
+
+### Fixes
+
+- **Push the branch once for Commit and release.** Maintainer keeps the work commit local while it prepares the release and offers the configured local checks. It then pushes both commits together. Configured GitHub Actions workflows must pass on the release commit before Maintainer pushes the tag.
+- **Resume any prepared release.** Maintainer saves the commit, version, repository, title, and notes before pushing the branch. If a branch push, workflow wait, tag push, or publication fails, resume with `release:create --resume`, including when CI is optional. Maintainer 1.14.7 and 1.14.8 work-commit records can still resume without a separate push of the work commit.
+- **Configure the GitHub Actions wait.** Set `release.workflow_timeout_seconds` to a positive integer. The default is 900 seconds for the full set of required workflows. Timeout feedback lists pending workflows and links to matching runs.
+- **Keep the npm lockfile version in sync.** When you accept package version synchronization, Maintainer also updates the tracked root `package-lock.json` version and its root package entry when present. It keeps resolved dependency versions.
+- **Refresh bundled dependencies.** Update Laravel AI to 0.11.3, Guzzle to 7.18.0, CommonMark to 2.10.12, Carbon to 3.15.2, and affected Symfony HTTP packages.
+
 ## [1.14.8] - 2026-12-03
 
 ### Fixes

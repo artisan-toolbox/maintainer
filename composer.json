@@ -38,7 +38,7 @@
         "larastan/larastan": "^v3.10.0",
         "laravel-zero/foundation": "^13.23",
         "laravel-zero/framework": "^13.0",
-        "laravel/ai": "^v0.10.3",
+        "laravel/ai": "^0.11.3",
         "laravel/pint": "^1.30.4",
         "laravel/prompts": "^0.3.22",
         "league/commonmark": "^2.7",

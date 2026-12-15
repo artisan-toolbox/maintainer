@@ -15,6 +15,48 @@ final readonly class GitHubCliReleasePublisher implements GitHubReleasePublisher
      */
     public function __construct(private ?Closure $processFactory = null) {}
 
+    public function repository(string $projectRoot): string
+    {
+        $process = $this->process(['gh', 'repo', 'view', '--json', 'url', '--jq', '.url'], $projectRoot);
+        $process->setTimeout(30);
+        $process->run();
+        $url = trim($process->getOutput());
+
+        throw_unless(
+            $process->isSuccessful() && preg_match('~^https?://([^/\s]+/[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+)/?\z~', $url, $match) === 1,
+            RuntimeException::class,
+            'Unable to identify the GitHub CLI release repository. '.trim($process->getErrorOutput()),
+        );
+
+        return strtolower($match[1]);
+    }
+
+    public function pushTag(string $projectRoot, string $repository, string $tag, string $commit): void
+    {
+        [$host, $name] = explode('/', $repository, 2);
+        $process = $this->process([
+            'gh', 'api', "repos/{$name}/git/refs", '--hostname', $host, '--method', 'POST',
+            '-f', "ref=refs/tags/{$tag}", '-f', "sha={$commit}",
+        ], $projectRoot);
+        $process->setTimeout(30);
+
+        try {
+            $process->run();
+            if ($process->isSuccessful()) {
+                return;
+            }
+            $message = trim($process->getErrorOutput());
+        } catch (ProcessTimedOutException $exception) {
+            $message = $exception->getMessage();
+        }
+
+        throw_unless(
+            $this->tagTargetsCommit($projectRoot, $repository, $tag, $commit),
+            RuntimeException::class,
+            "Unable to push tag {$tag} to {$repository}. {$message}",
+        );
+    }
+
     public function publish(
         string $projectRoot,
         string $version,
@@ -59,6 +101,23 @@ final readonly class GitHubCliReleasePublisher implements GitHubReleasePublisher
         }
 
         throw new RuntimeException($message);
+    }
+
+    private function tagTargetsCommit(string $projectRoot, string $repository, string $tag, string $commit): bool
+    {
+        [$host, $name] = explode('/', $repository, 2);
+        $process = $this->process([
+            'gh', 'api', "repos/{$name}/commits/".rawurlencode("tags/{$tag}"), '--hostname', $host, '--jq', '.sha',
+        ], $projectRoot);
+        $process->setTimeout(30);
+
+        try {
+            $process->run();
+
+            return $process->isSuccessful() && trim($process->getOutput()) === $commit;
+        } catch (ProcessTimedOutException) {
+            return false;
+        }
     }
 
     private function publishedReleaseUrl(

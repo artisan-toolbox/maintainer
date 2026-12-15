@@ -3,7 +3,7 @@
 use App\Support\Release\ReleaseWorktreeRollback;
 use Tests\Fakes\FakeReleaseGitRepository;
 
-it('rolls back an armed release only once before push', function () {
+it('rolls back an armed release only once during preparation', function () {
     $git = new FakeReleaseGitRepository;
     $rollback = new ReleaseWorktreeRollback;
     $rollback->arm($git, '/project', 'baseline-head');
@@ -14,13 +14,13 @@ it('rolls back an armed release only once before push', function () {
         ->and($rollback->rollback())->toBeFalse();
 });
 
-it('does not roll back after the release commit has been pushed', function () {
+it('does not roll back after the prepared release has been saved', function () {
     $git = new FakeReleaseGitRepository;
     $rollback = new ReleaseWorktreeRollback;
     $rollback->arm($git, '/project', 'baseline-head');
-    $rollback->markPushed();
+    $rollback->disarm();
 
-    expect($rollback->wasPushed())->toBeTrue()
+    expect($rollback->isArmed())->toBeFalse()
         ->and($rollback->rollback())->toBeFalse()
         ->and($git->rolledBack)->toBeFalse();
 });

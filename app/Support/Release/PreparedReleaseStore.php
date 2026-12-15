@@ -43,7 +43,8 @@ final readonly class PreparedReleaseStore
             is_string($release['currentVersion'] ?? null)
                 && is_string($release['version'] ?? null)
                 && is_string($release['title'] ?? null)
-                && is_string($release['body'] ?? null),
+                && is_string($release['body'] ?? null)
+                && (($release['originFingerprint'] ?? null) === null || is_string($release['originFingerprint'])),
             RuntimeException::class,
             'The local prepared release record is invalid.',
         );
@@ -57,6 +58,7 @@ final readonly class PreparedReleaseStore
             $release['version'],
             $release['title'],
             $release['body'],
+            $release['originFingerprint'] ?? null,
         );
     }
 
@@ -77,7 +79,7 @@ final readonly class PreparedReleaseStore
 
     /**
      * @param  array<array-key, mixed>  $release
-     * @return non-empty-list<GitHubReleaseWorkflow>
+     * @return list<GitHubReleaseWorkflow>
      */
     private function readWorkflows(array $release): array
     {
@@ -94,7 +96,8 @@ final readonly class PreparedReleaseStore
 
         $entries = $release['workflows'] ?? null;
         throw_unless(
-            is_array($entries) && array_is_list($entries) && $entries !== [],
+            is_array($entries) && array_is_list($entries)
+                && ($entries !== [] || ($release['stage'] ?? null) !== 'intent'),
             RuntimeException::class,
             'The local prepared release record has invalid workflows.',
         );

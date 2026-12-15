@@ -6,6 +6,8 @@ final class GitHubWorkflowWait
 {
     public ?string $url = null;
 
+    public ?string $status = null;
+
     /** @var array{string|null, int|null, int|null}|null */
     public ?array $runIdentity = null;
 

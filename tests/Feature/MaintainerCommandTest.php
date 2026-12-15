@@ -1,6 +1,8 @@
 <?php
 
 use App\Commands\MaintainerCommand;
+use App\Support\MaintainerBanner;
+use ArtisanToolbox\Maintainer\Maintainer;
 use ArtisanToolbox\Maintainer\Quality\Contracts\RunsPestCheck;
 use ArtisanToolbox\Maintainer\Quality\Contracts\RunsPhpStanCheck;
 use ArtisanToolbox\Maintainer\Quality\Contracts\RunsPintCheck;
@@ -9,8 +11,13 @@ use ArtisanToolbox\Maintainer\Quality\Contracts\RunsVitePlusTest;
 use ArtisanToolbox\Maintainer\Quality\Contracts\RunsVueTscCheck;
 use Illuminate\Contracts\Console\Kernel;
 use Illuminate\Filesystem\Filesystem;
+use Laravel\Prompts\Key;
 use Laravel\Prompts\MultiSelectPrompt;
 use Laravel\Prompts\SelectPrompt;
+use Symfony\Component\Console\Formatter\OutputFormatter;
+use Symfony\Component\Console\Helper\Helper;
+use Symfony\Component\Process\InputStream;
+use Symfony\Component\Process\Process;
 
 beforeEach(function () {
     MultiSelectPrompt::fallbackWhen(true);
@@ -95,10 +102,45 @@ it('groups the available maintenance workflows into sections', function () {
     ]);
 });
 
+it('accepts arrow keys and Enter while the opening banner is still animating', function () {
+    $input = new InputStream;
+    $process = new Process(
+        ['sh', '-c', 'stty rows 24 cols 66 && exec "$@"', 'menu', PHP_BINARY, base_path('maintainer')],
+        env: ['TERM' => 'xterm-256color', 'NO_COLOR' => false, 'CI' => false, 'COLUMNS' => false, 'LINES' => false],
+        input: $input,
+        timeout: 10,
+    );
+
+    $output = '';
+    $moved = false;
+    $process->setPty(true)->mustRun(function (string $type, string $chunk) use ($input, &$output, &$moved) {
+        $output .= $chunk;
+
+        if (! $moved && str_contains($output, '5 - Exit')) {
+            $input->write(Key::UP);
+            $moved = true;
+        }
+
+        if (! $input->isClosed() && substr_count($output, '5 - Exit') >= 2 && substr_count($output, Maintainer::VERSION) >= 2) {
+            $input->write(Key::ENTER);
+            $input->close();
+        }
+    });
+
+    $frames = new MaintainerBanner()->frames(64, decorated: true, animate: true);
+    $plainOutput = Helper::removeDecoration(new OutputFormatter, $output);
+    preg_match_all('/└─+┘/u', $plainOutput, $bottomBorders);
+
+    expect(substr_count($output, Maintainer::VERSION))->toBeGreaterThan(1)->toBeLessThan(count($frames))
+        ->and(substr_count($output, '5 - Exit'))->toBe(3)
+        ->and(array_map(mb_strwidth(...), array_slice($bottomBorders[0], 0, 2)))->toBe([64, 64]);
+})->skipOnWindows();
+
 it('returns from a cancelled submenu to the main menu', function () {
     $sections = maintainerMenuOptions('SECTIONS');
 
     $this->artisan('maintainer')
+        ->expectsOutputToContain(Maintainer::VERSION)
         ->expectsChoice('What would you like to manage?', 'versioning', $sections)
         ->expectsChoice('Choose a versioning workflow', maintainerMenuBackSignal(), maintainerMenuOptions('VERSIONING_WORKFLOWS'))
         ->expectsChoice('What would you like to manage?', 'exit', $sections)
@@ -138,6 +180,7 @@ it('runs the selected code-quality workflow and tools', function () {
 
 it('rejects non-interactive execution and explains how to run a workflow directly', function () {
     $this->artisan('maintainer', ['--no-interaction' => true])
+        ->doesntExpectOutputToContain(Maintainer::VERSION)
         ->expectsOutputToContain('The maintainer command requires interactive input.')
         ->assertFailed();
 

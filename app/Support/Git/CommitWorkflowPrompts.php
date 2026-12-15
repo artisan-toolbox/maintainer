@@ -29,7 +29,7 @@ final readonly class CommitWorkflowPrompts
                 'release' => 'Commit and release',
             ],
             default: 'commit',
-            hint: 'Commit and release starts the regular release workflow. Select all pending changes for a clean working tree.',
+            hint: 'Select all pending changes for a release. Maintainer pushes the branch after release preparation.',
         ) === 'release';
     }
 
